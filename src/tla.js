@@ -268,21 +268,25 @@ export function analyze(src, cfg = null) {
   const analyzeAction = (name) => {
     if (analyses.has(name)) return analyses.get(name);
     const d = defs.get(name);
-    const result = { binders: [], guards: [], effects: [], unchanged: [], reads: [], writes: [] };
+    // Each guard and effect records the line it starts on; keepLines are the lines that keep variables unchanged.
+    const result = { binders: [], guards: [], effects: [], unchanged: [], keepLines: [], reads: [], writes: [] };
     analyses.set(name, result);
     let body = d.body, q;
     while ((q = quantifier(src, body)) && q.op === '\\E') { result.binders.push(q.bound); body = q.body; }
     for (const part of splitJunction(body, '/\\')) {
       const p = stripParens(part);
       const ids = p.filter(t => t.k === 'id' && vars.has(t.t)).map(t => t.t);
+      const line = p[0]?.line;
       if (p[0]?.t === 'UNCHANGED') {
         result.unchanged.push(...expandTuple(p.slice(1)));
+        result.keepLines.push(line);
         continue;
       }
       const call = asCall(src, p);
       // "x' = x" says x stays the same.
       if (p.length === 4 && p[1].k === 'prime' && p[2].t === '=' && p[0].t === p[3].t && vars.has(p[0].t)) {
         result.unchanged.push(p[0].t);
+        result.keepLines.push(line);
         continue;
       }
       if (p.some(t => t.k === 'prime')) {
@@ -297,13 +301,13 @@ export function analyze(src, cfg = null) {
             writes.push(...p.slice(k, j).filter(t => t.k === 'id' && vars.has(t.t)).map(t => t.t));
           }
         });
-        result.effects.push({ text: text(src, part), writes: [...new Set(writes)], tokens: p });
+        result.effects.push({ text: text(src, part), writes: [...new Set(writes)], tokens: p, line });
       } else if (call && defs.has(call.name) && level.get(call.name) === 2) {
         const inner = analyzeAction(call.name);
-        result.effects.push({ text: text(src, part), writes: inner.writes });
+        result.effects.push({ text: text(src, part), writes: inner.writes, line });
         result.unchanged.push(...inner.unchanged);
       } else {
-        result.guards.push({ text: text(src, part), reads: [...new Set(ids)], tokens: p });
+        result.guards.push({ text: text(src, part), reads: [...new Set(ids)], tokens: p, line });
       }
     }
     result.writes = [...new Set(result.effects.flatMap(e => e.writes))];
@@ -338,9 +342,9 @@ export function analyze(src, cfg = null) {
       const a = analyzeAction(call.name);
       actions.push({
         name: d.name, params: d.params, args: call.args, line: d.line, doc: d.doc, context,
-        binders: a.binders, guards: a.guards.map(({ text, reads }) => ({ text, reads })),
-        effects: a.effects.map(({ text, writes }) => ({ text, writes })),
-        unchanged: a.unchanged, reads: a.reads, writes: a.writes,
+        binders: a.binders, guards: a.guards.map(({ text, reads, line }) => ({ text, reads, line })),
+        effects: a.effects.map(({ text, writes, line }) => ({ text, writes, line })),
+        unchanged: a.unchanged, keepLines: a.keepLines, reads: a.reads, writes: a.writes,
       });
       return;
     }

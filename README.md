@@ -16,11 +16,14 @@ Run it in a project and it finds every `.tla` file under `./specs` (or the curre
 - **Overview:** the module comment, constants with the values the model gives them, and each variable with its comment, type (from the type invariant) and initial value. For variables that take a few string values, it shows which actions move them between values. It also lists each action in the next-state relation with what it needs (its conditions), what it changes and what it keeps.
 - **Properties:** each invariant and temporal property, with its definition and whether it held.
 - **Trace:** the counterexample, step by step, listing only what changed in each step.
+- **Explore:** step through the spec yourself. Pick what happens next (click, or press its number) and the source alongside highlights the action and notes, line by line, the values its parameters took, the conditions that held and what each update produced. Hover a possible step to preview it. Broken invariants are flagged as you go, and you can undo or jump back along the path.
 - **Source:** the spec and its model, with operators shown as symbols (∧, ∈, ≜) or ASCII.
 
 ## Checking a spec
 
 Press **Run check** on a spec's overview. The viewer checks it against `Spec.cfg` with [everystate](https://github.com/mattzcarey/everystate), a TLC-compatible model checker that ships as a native binary for Linux, macOS and Windows (with a WebAssembly fallback), so there is nothing else to install. The page shows the result when the check finishes, and says so if you change the spec afterwards.
+
+Exploring uses everystate too, so it needs the same `Spec.cfg`. A spec with many starting states shows the first few; for actions that can't happen, the viewer shows the conditions they need but not which one failed.
 
 Results are kept while the viewer runs. everystate's authors check it against TLC on the tlaplus/Examples models, but it is not TLC. For TLC's own answer, run TLC and save its output next to the spec; the viewer reads that too:
 
@@ -73,6 +76,7 @@ Playwright only runs with browsers built for its exact version. The shell pins `
 - `src/tla.js`, `src/cfg.js` and `src/tlc.js` read modules, model configs and TLC output.
 - `src/spec.js` combines them into what the page shows.
 - `src/check.js` runs everystate; `src/server.js` keeps each spec's latest run.
+- `src/explore.js` works out what can happen next, using everystate's `conform`.
 - `src/scan.js` and `src/server.js` find specs on disk and serve the page and a small JSON API.
 - `public/` is the page itself: plain HTML, CSS and JS modules, with no build step. `public/lexer.js` is shared with the server.
 

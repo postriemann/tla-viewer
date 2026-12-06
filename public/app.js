@@ -81,7 +81,8 @@ function tla(text, { refs = true } = {}) {
 // Source with line numbers. Symbols keep the width of their ASCII form so alignment survives.
 // `module` says the text is a slice of the module starting at line `first`, so the place where a
 // name is declared can be told apart from the places that use it.
-function codeBlock(text, first = 1, { symbols = true, anchors = false, mark = null, refs = true, module = true } = {}) {
+// `run` highlights lines and `notes` (line -> HTML) annotates them, for the explorer.
+function codeBlock(text, first = 1, { symbols = true, anchors = false, mark = null, refs = true, module = true, run = null, notes = null } = {}) {
   const lines = [''];
   for (const t of lex(text)) {
     const declared = module && t.k === 'id' && names.get(t.t)?.line === first + t.line - 1;
@@ -92,7 +93,9 @@ function codeBlock(text, first = 1, { symbols = true, anchors = false, mark = nu
   }
   return `<div class="code">${lines.map((l, i) => {
     const n = first + i;
-    return `<div class="ln${n === mark ? ' mark' : ''}"${anchors ? ` id="L${n}"` : ''}><span class="no">${n}</span><code>${l}</code></div>`;
+    const cls = `${n === mark ? ' mark' : ''}${run?.has(n) ? ' run' : ''}`;
+    const note = notes?.get(n);
+    return `<div class="ln${cls}"${anchors ? ` id="L${n}"` : ''}><span class="no">${n}</span><code>${l}</code>${note ? `<span class="ann">${note}</span>` : ''}</div>`;
   }).join('')}</div>`;
 }
 
@@ -391,6 +394,202 @@ function viewSource(spec, line, file) {
   ${codeBlock(showCfg ? spec.cfgSource : spec.source, 1, { symbols, anchors: true, mark: showCfg ? null : line, module: !showCfg })}`;
 }
 
+/* ---------- explore: step through a spec, with the source alongside ---------- */
+
+// The path is kept per spec while the page is open: [{ action, label, state }], where `state` is
+// everystate's JSON form of the state, sent back to the server to replay the path.
+const ex = { spec: null, path: [], data: null, preview: null, error: null, busy: false };
+
+function viewExplore(spec) {
+  return `
+  <div class="head">
+    <h1>Explore</h1>
+    <p class="intro">Choose what happens next, one step at a time. The source shows what each step does, line by line.</p>
+  </div>
+  <div class="explore">
+    <section class="ex-source" aria-label="Source"><div id="ex-source">${codeBlock(spec.source, 1, { symbols: prefs.symbols })}</div></section>
+    <aside class="ex-side" id="ex-side" aria-live="polite"><p class="muted">Loading…</p></aside>
+  </div>`;
+}
+
+function loadExplore(spec) {
+  if (ex.spec?.id !== spec.id) Object.assign(ex, { path: [], data: null, preview: null });
+  ex.spec = spec;
+  exploreTo(ex.path);
+}
+
+async function exploreTo(path) {
+  const spec = ex.spec;
+  Object.assign(ex, { path, busy: true, preview: null, error: null });
+  paintExplore();
+  try {
+    const res = await fetch(`/api/explore?id=${encodeURIComponent(spec.id)}`, {
+      method: 'POST', headers: { 'X-TLA-Viewer': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ path }),
+    });
+    const data = await res.json();
+    if (ex.spec !== spec || ex.path !== path) return; // the user moved on
+    ex.busy = false;
+    if (data.error) {
+      ex.error = data.error;
+      ex.data = data.stale ? null : ex.data;
+      if (data.stale) ex.path = [];
+      return paintExplore();
+    }
+    ex.data = data;
+    // With only one possible starting state, start there.
+    if (!path.length && data.next.length === 1 && !data.more) return exploreTo([pick(data.next[0])]);
+    paintExplore();
+  } catch (err) {
+    Object.assign(ex, { busy: false, error: err.message });
+    paintExplore();
+  }
+}
+
+const pick = n => ({ action: n.action, label: n.label, state: n.state });
+
+function paintExplore() {
+  const $side = document.getElementById('ex-side');
+  const $source = document.getElementById('ex-source');
+  if (!$side || !$source) return;
+  const d = ex.data;
+  const steps = ex.path.length && d?.steps?.length === ex.path.length ? d.steps : [];
+  const current = steps.at(-1);
+  const choosingStart = !ex.path.length;
+
+  paintSource({ scrollToFocus: true });
+
+  const stepLabel = s => esc(s.label ?? s.action ?? 'Initial state');
+  const changeHTML = c => c.added
+    ? `<code>${esc(c.path)}</code> ${c.added.map(x => `gains ${tla(x, { refs: false })}`).join(', ')}${c.removed.length ? ` loses ${c.removed.map(x => tla(x, { refs: false })).join(', ')}` : ''}`
+    : `<code>${esc(c.path)}</code> → ${tla(c.to, { refs: false })}`;
+  const next = d?.next ?? [];
+  const possible = new Set(next.map(n => n.action));
+  const impossible = choosingStart ? [] : ex.spec.actions.filter(a => a.name && !possible.has(a.name));
+
+  $side.innerHTML = `
+    <div class="ex-tools">
+      <button class="btn secondary" data-ex="undo" ${ex.path.length > 1 ? '' : 'disabled'}>Undo</button>
+      <button class="btn secondary" data-ex="restart" ${ex.path.length ? '' : 'disabled'}>Start again</button>
+      <button class="btn secondary" data-ex="random" ${next.length && !choosingStart ? '' : 'disabled'}>Random step</button>
+      ${ex.busy ? '<span class="status running">Working</span>' : ''}
+    </div>
+    ${ex.error ? `<p class="notice">${esc(ex.error)}</p>` : ''}
+    ${d?.violation && steps.length ? `<p class="ex-violation"><code>${esc(d.violation.name)}</code> is false in state ${d.violation.step}${d.violation.step < steps.length ? ', earlier on this path' : ''}.</p>` : ''}
+    ${steps.length ? `
+    <section>
+      <h3 class="group">Path</h3>
+      <ol class="ex-path">${steps.map((s, i) => `<li><button data-ex-to="${i}" ${i === steps.length - 1 ? 'aria-current="step"' : ''}><span class="n">${i + 1}</span>${stepLabel(s)}</button></li>`).join('')}</ol>
+    </section>
+    <section>
+      <h3 class="group">State ${steps.length}</h3>
+      <dl class="state">${Object.entries(current.vars).map(([k, v]) => `<dt${current.changes.some(c => c.path.split(/[[.]/)[0] === k) ? ' class="changed"' : ''}>${esc(k)}</dt><dd>${tla(v)}</dd>`).join('')}</dl>
+    </section>` : ''}
+    <section>
+      <h3 class="group">${choosingStart ? 'Choose a starting state' : 'What can happen next'}</h3>
+      ${next.length ? `<ol class="ex-next">${next.map((n, i) => `<li><button data-ex-take="${i}">
+        <span class="id">${i < 9 ? `<kbd>${i + 1}</kbd>` : ''}${esc(n.label ?? 'Initial state')}</span>
+        <span class="ex-changes">${n.changes.length ? n.changes.map(changeHTML).join('<br>') : 'Nothing changes.'}</span>
+      </button></li>`).join('')}</ol>` : d && !ex.busy ? '<p class="muted">No action can happen from here. The system is stuck (a deadlock).</p>' : ''}
+      ${d?.more ? `<p class="muted">${choosingStart ? 'There may be more starting states; everystate lists the closest ones.' : `And ${d.more} more.`}</p>` : ''}
+    </section>
+    ${impossible.length ? `<details class="ex-off"><summary>Not possible from here (${impossible.length})</summary>
+      <ul>${impossible.map(a => `<li><button data-ex-off="${esc(a.name)}">${esc(a.name)}</button></li>`).join('')}</ul></details>` : ''}`;
+}
+
+// Highlights an action's definition and notes what each of its lines does in this step: the values
+// its parameters took, the conditions that held, and what each update produced.
+function annotate(spec, step, previewing) {
+  const action = step && spec.actions.find(a => a.name === (step.action ?? step.name));
+  if (!action) return { run: null, notes: null, first: null };
+  const def = spec.definitions.find(d => d.name === action.name);
+  const run = new Set();
+  for (let l = def.line; l <= def.endLine; l++) run.add(l);
+  const notes = new Map();
+  const add = (line, html) => line && notes.set(line, notes.has(line) ? `${notes.get(line)} · ${html}` : html);
+  if (step.disabled) {
+    for (const g of action.guards) add(g.line, '<span class="ann-need">needs this to hold</span>');
+    return { run, notes, first: def.line };
+  }
+  const args = splitArgs(/\((.*)\)$/s.exec(step.label ?? '')?.[1] ?? '');
+  const params = splitArgs(action.params);
+  if (params.length && params.length === args.length) add(def.line, params.map((p, i) => tla(`${p} = ${args[i]}`, { refs: false })).join(', '));
+  for (const g of action.guards) add(g.line, `<span class="ann-ok">✓ ${previewing ? 'holds' : 'held'}</span>`);
+  for (const e of action.effects) {
+    const changes = step.changes.filter(c => e.writes.includes(c.path.split(/[[.]/)[0]));
+    add(e.line, changes.length ? changes.map(c => c.added
+      ? `${esc(c.path)} gains ${c.added.map(x => tla(x, { refs: false })).join(', ')}`
+      : `${esc(c.path)} → ${tla(c.to, { refs: false })}`).join(' · ') : 'no change');
+  }
+  for (const l of action.keepLines) add(l, 'unchanged');
+  return { run, notes, first: def.line };
+}
+
+function splitArgs(text) {
+  const out = [];
+  let depth = 0, cur = '';
+  for (const ch of text) {
+    if ('([{<'.includes(ch)) depth++;
+    if (')]}>'.includes(ch)) depth--;
+    if (ch === ',' && depth === 0) { out.push(cur.trim()); cur = ''; } else cur += ch;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+
+function handleExploreClick(e) {
+  const t = e.target;
+  const take = t.closest('[data-ex-take]');
+  if (take) { exploreTo([...ex.path, pick(ex.data.next[Number(take.dataset.exTake)])]); return true; }
+  const to = t.closest('[data-ex-to]');
+  if (to) { exploreTo(ex.path.slice(0, Number(to.dataset.exTo) + 1)); return true; }
+  const tool = t.closest('[data-ex]')?.dataset.ex;
+  if (tool === 'undo') { exploreTo(ex.path.slice(0, -1)); return true; }
+  if (tool === 'restart') { exploreTo([]); return true; }
+  if (tool === 'random') {
+    const next = ex.data?.next ?? [];
+    if (next.length) exploreTo([...ex.path, pick(next[Math.floor(Math.random() * next.length)])]);
+    return true;
+  }
+  return false;
+}
+
+// Previewing: hovering or focusing a possible step shows what it would do in the source. The preview
+// stays while the pointer moves over to the source, and ends on hovering anything else in the panel.
+function previewFrom(target) {
+  const button = target.closest?.('[data-ex-take], [data-ex-off]');
+  const preview = button?.dataset.exTake != null ? ex.data?.next[Number(button.dataset.exTake)]
+    : button ? { name: button.dataset.exOff, disabled: true } : null;
+  if (preview === ex.preview || (preview?.disabled && preview.name === ex.preview?.name)) return;
+  ex.preview = preview;
+  document.querySelectorAll('#ex-side .previewing').forEach(b => b.classList.remove('previewing'));
+  button?.classList.add('previewing');
+  paintSource({ scrollToFocus: !!preview });
+}
+
+// The source with the action in focus (a previewed step, or else the step just taken) highlighted
+// and annotated.
+function paintSource({ scrollToFocus = false } = {}) {
+  const $source = document.getElementById('ex-source');
+  if (!$source) return;
+  const scroll = $source.querySelector('.code')?.scrollTop ?? 0;
+  const steps = ex.data?.steps ?? [];
+  const current = ex.path.length && steps.length === ex.path.length ? steps.at(-1) : null;
+  const focus = ex.preview ?? (current?.label || current?.action ? current : null);
+  const { run, notes, first } = annotate(ex.spec, focus, !!ex.preview);
+  $source.innerHTML = codeBlock(ex.spec.source, 1, { symbols: prefs.symbols, run, notes });
+  const box = $source.querySelector('.code');
+  const line = first && $source.querySelectorAll('.ln')[first - 1];
+  if (box) box.scrollTop = scrollToFocus && line ? Math.max(0, line.offsetTop - box.clientHeight / 3) : scroll;
+}
+
+document.addEventListener('mouseover', e => { if (document.getElementById('ex-side')?.contains(e.target)) previewFrom(e.target); });
+document.addEventListener('focusin', e => { if (document.getElementById('ex-side')?.contains(e.target)) previewFrom(e.target); });
+document.addEventListener('keydown', e => {
+  if (!document.getElementById('ex-side') || e.metaKey || e.ctrlKey || e.altKey || /input|textarea/i.test(e.target.tagName)) return;
+  const n = Number(e.key);
+  if (n >= 1 && n <= 9 && ex.data?.next[n - 1] && !ex.busy) exploreTo([...ex.path, pick(ex.data.next[n - 1])]);
+});
+
 /* ---------- shell ---------- */
 
 function setChrome(crumb, spec, tab) {
@@ -400,6 +599,7 @@ function setChrome(crumb, spec, tab) {
     ['overview', 'Overview'],
     ['properties', 'Properties', spec.properties.length],
     ...(spec.trace.length ? [['trace', 'Trace', spec.trace.length]] : []),
+    ...(spec.files.cfg ? [['explore', 'Explore']] : []),
     ['source', 'Source'],
   ];
   $tabs.innerHTML = tabs.map(([id, label, n]) =>
@@ -431,6 +631,7 @@ async function render({ keepScroll = false } = {}) {
   hideCard();
   try {
     if (route.page === 'list') {
+      $main.classList.remove('wide');
       names = new Map();
       document.title = 'TLA Viewer';
       $main.innerHTML = viewList(await api('/api/specs'));
@@ -438,11 +639,13 @@ async function render({ keepScroll = false } = {}) {
       const spec = await api(`/api/spec?id=${encodeURIComponent(route.id)}`);
       names = nameIndex(spec);
       card.specId = spec.id;
-      const tab = route.tab === 'trace' && !spec.trace.length ? 'overview' : route.tab;
+      const tab = (route.tab === 'trace' && !spec.trace.length) || (route.tab === 'explore' && !spec.files.cfg) ? 'overview' : route.tab;
       document.title = `${spec.module} · TLA Viewer`;
       setChrome(spec.id, spec, tab);
-      const views = { overview: viewOverview, properties: viewProperties, trace: viewTrace, source: s => viewSource(s, route.line, state.file) };
+      const views = { overview: viewOverview, properties: viewProperties, trace: viewTrace, explore: viewExplore, source: s => viewSource(s, route.line, state.file) };
+      $main.classList.toggle('wide', tab === 'explore');
       $main.innerHTML = (views[tab] || viewOverview)(spec);
+      if (tab === 'explore') loadExplore(spec);
       if (tab === 'source' && route.line && !keepScroll) {
         document.getElementById(`L${route.line}`)?.scrollIntoView({ block: 'center' });
         return;
@@ -459,6 +662,7 @@ document.addEventListener('click', e => {
   const ref = e.target.closest('.t-ref');
   if (ref) { showCard(ref); return; }
   if (!e.target.closest('#card')) hideCard();
+  if (handleExploreClick(e)) return;
   const run = e.target.closest('[data-check]');
   if (run) { run.disabled = true; check(run.dataset.check, 'POST'); return; }
   const cancel = e.target.closest('[data-cancel]');

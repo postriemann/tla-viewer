@@ -93,6 +93,45 @@ test('runs a check from the page', async ({ page }) => {
   await expect(page.locator('.prop', { hasText: 'NotSolved' })).toContainText('TLC finds a solution');
 });
 
+test('steps through a spec with the source alongside', async ({ page }) => {
+  await open(page, '#/spec/TwoPhase.tla/overview');
+  await page.getByRole('link', { name: 'Explore' }).click();
+  const next = page.locator('.ex-next button');
+  const current = page.locator('.ex-path button[aria-current]');
+  // There is one starting state, so it starts there.
+  await expect(current).toHaveText('1Initial state');
+  await expect(next).toHaveCount(7);
+
+  // Hovering a possible step previews what it does, line by line.
+  await next.filter({ hasText: 'RMPrepare(r1)' }).hover();
+  const source = page.locator('#ex-source');
+  await expect(source.locator('.ln.run')).toHaveCount(5);
+  await expect(source.locator('.ln.run').nth(0)).toContainText('rm = r1');
+  await expect(source.locator('.ln.run').nth(1)).toContainText('✓ holds');
+  await expect(source.locator('.ln.run').nth(2)).toContainText('rmState[r1] → "prepared"');
+  await expect(source.locator('.ln.run').nth(3)).toContainText('msgs gains [type ↦ "Prepared", rm ↦ r1]');
+  await expect(source.locator('.ln.run').nth(4)).toContainText('unchanged');
+
+  // Take the steps of the counterexample: clicking, and pressing a step's number.
+  for (const label of ['RMPrepare(r1)', 'TMRcvPrepared(r1)', 'RMChooseToAbort(r1)', 'RMPrepare(r2)', 'TMRcvPrepared(r2)', 'RMPrepare(r3)', 'TMRcvPrepared(r3)', 'TMCommit']) {
+    await next.filter({ hasText: label }).first().click();
+    await expect(current).toContainText(label);
+  }
+  const key = await next.filter({ hasText: 'RMRcvCommitMsg(r2)' }).locator('kbd').textContent();
+  await page.keyboard.press(key);
+  await expect(current).toHaveText('10RMRcvCommitMsg(r2)');
+  await expect(page.locator('.ex-violation')).toHaveText('TCConsistent is false in state 10.');
+  await expect(source.locator('.ln.run', { hasText: "rmState′ = [rmState EXCEPT ![rm] = \"committed\"]" })).toContainText('rmState[r2] → "committed"');
+
+  // Going back.
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect(current).toHaveText('9TMCommit');
+  await expect(page.locator('.ex-violation')).toHaveCount(0);
+  await page.locator('.ex-path button', { hasText: 'RMPrepare(r1)' }).click();
+  await expect(current).toHaveText('2RMPrepare(r1)');
+  await expect(page.locator('.ex-path button')).toHaveCount(2);
+});
+
 test('hovering a name shows what it is and where it is defined', async ({ page }) => {
   await open(page, '#/spec/DieHard.tla/source');
   const card = page.getByRole('tooltip');

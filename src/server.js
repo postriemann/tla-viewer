@@ -3,11 +3,14 @@
 
 import http from 'node:http';
 import { existsSync, watch } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listSpecs, getSpec, findSpec, fingerprint } from './scan.js';
 import { runCheck, ENGINE } from './check.js';
+import { explore } from './explore.js';
+import { parseCfg } from './cfg.js';
+import { lex } from '../public/lexer.js';
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png' };
@@ -70,11 +73,19 @@ export function createServer({ root, dev = false }) {
         const spec = await getSpec(root, url.searchParams.get('id') || '', runs);
         return spec ? json(res, { ...spec, checker: ENGINE }) : json(res, { error: 'No spec with that id' }, 404);
       }
-      if (url.pathname === '/api/check') {
-        if (req.method !== 'POST' && req.method !== 'DELETE') return json(res, { error: 'POST starts a check, DELETE cancels it' }, 405);
+      if (url.pathname === '/api/check' || url.pathname === '/api/explore') {
+        if (req.method !== 'POST' && !(url.pathname === '/api/check' && req.method === 'DELETE')) {
+          return json(res, { error: 'Use POST (or DELETE to cancel a check)' }, 405);
+        }
         // Our page sends this header. A page on another site can't without a CORS preflight, which
         // this server never approves, so other sites can't start checks.
         if (req.headers['x-tla-viewer'] !== '1') return json(res, { error: 'Missing the X-TLA-Viewer header' }, 403);
+      }
+      if (url.pathname === '/api/explore') {
+        const [status, body] = await exploreSpec(root, url.searchParams.get('id') || '', await readJson(req));
+        return json(res, body, status);
+      }
+      if (url.pathname === '/api/check') {
         const id = url.searchParams.get('id') || '';
         if (req.method === 'DELETE') {
           const run = runs.get(id);
@@ -102,6 +113,36 @@ export function createServer({ root, dev = false }) {
     for (const run of runs.values()) if (run.status === 'running') run.controller.abort();
   });
   return server;
+}
+
+// One step of exploring a spec: what can happen after `path`. See explore.js.
+async function exploreSpec(root, id, body) {
+  const file = await findSpec(root, id);
+  if (!file) return [404, { error: 'No spec with that id' }];
+  const config = await readFile(file.slice(0, -'.tla'.length) + '.cfg', 'utf8').catch(() => null);
+  if (config == null) return [409, { error: `Add ${path.basename(file, '.tla')}.cfg next to the spec to say what to explore.` }];
+  if (!Array.isArray(body?.path)) return [400, { error: 'Send { path: [...] }' }];
+  const spec = await getSpec(root, id);
+  // Modules the spec EXTENDS or INSTANCEs are found next to it; standard modules come with everystate.
+  const modules = {};
+  for (const name of await readdir(path.dirname(file))) {
+    if (name.endsWith('.tla')) modules[name.slice(0, -'.tla'.length)] = await readFile(path.join(path.dirname(file), name), 'utf8');
+  }
+  const modelValues = parseCfg(config).constants.flatMap(c => lex(c.value).filter(t => t.k === 'id').map(t => t.t));
+  try {
+    return [200, explore({ root: spec.module, modules, config, vars: spec.variables.map(v => v.name), path: body.path, modelValues })];
+  } catch (err) {
+    return [200, { error: err.message }];
+  }
+}
+
+async function readJson(req, limit = 1 << 20) {
+  let body = '';
+  for await (const chunk of req) {
+    body += chunk;
+    if (body.length > limit) throw new Error('Request body too large');
+  }
+  try { return JSON.parse(body); } catch { return null; }
 }
 
 function json(res, body, status = 200) {
