@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listSpecs, getSpec, findSpec, findModel, fingerprint, runKey } from './scan.js';
 import { runCheck, runExample, ENGINE, RUN_ENDS } from './check.js';
-import { parseTlcOutput } from './tlc.js';
+import { parseTlcOutput, looksLikeTlcOutput } from './tlc.js';
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png' };
@@ -54,7 +54,14 @@ export function createServer({ root, dev = false }) {
     runs.set(key, run);
     changed();
     runCheck(file, { config: model.cfgFile, signal: run.controller.signal })
-      .then(({ output }) => Object.assign(run, { status: 'done', output, finishedAt: Date.now(), previous: null }))
+      .then(({ output, exitCode, signal }) => {
+        // everystate always reports something; if it stopped without doing so (it crashed, or was
+        // killed), say how it stopped rather than show an empty result.
+        if (looksLikeTlcOutput(output)) return Object.assign(run, { status: 'done', output, finishedAt: Date.now(), previous: null });
+        const how = signal ? `was stopped by ${signal}` : `exited with code ${exitCode}`;
+        const said = output.trim() ? `: ${output.trim().slice(-300)}` : ' without reporting a result.';
+        Object.assign(run, { status: 'failed', error: `everystate ${how}${said}`, finishedAt: Date.now() });
+      })
       .catch(err => {
         if (err.name !== 'AbortError') return Object.assign(run, { status: 'failed', error: err.message, finishedAt: Date.now() });
         if (run.previous) runs.set(key, run.previous); else runs.delete(key);

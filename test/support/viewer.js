@@ -24,9 +24,9 @@ export async function emptyDir() {
 }
 
 // Starts the viewer on a free port and resolves once it prints its URL.
-export function startViewer({ dir, cwd = process.cwd(), flags = [] } = {}) {
+export function startViewer({ dir, cwd = process.cwd(), flags = [], env = {} } = {}) {
   const args = [CLI, ...(dir ? [dir] : []), '--port', '0', '--no-open', ...flags];
-  const child = spawn(process.execPath, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, args, { cwd, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
   let output = '';
   const stop = () => new Promise(resolve => {
     if (child.exitCode !== null || child.signalCode !== null) return resolve();

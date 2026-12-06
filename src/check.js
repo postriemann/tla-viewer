@@ -30,7 +30,7 @@ function run(file, args, { cwd, signal }) {
     child.stdout.setEncoding('utf8').on('data', chunk => { output += chunk; });
     child.stderr.setEncoding('utf8').on('data', chunk => { output += chunk; });
     child.once('error', reject);
-    child.once('close', code => resolve({ output, exitCode: code }));
+    child.once('close', (code, signal) => resolve({ output, exitCode: code, signal }));
   });
 }
 
@@ -40,12 +40,12 @@ export async function runCheck(tlaFile, { config, signal } = {}) {
   const { file, args, json } = command();
   const options = json ? [] : ['-workers', 'auto'];
   if (config) options.push('-config', path.basename(config));
-  const { output, exitCode } = await run(file, [...args, ...options, path.basename(tlaFile)], { cwd: path.dirname(tlaFile), signal });
-  if (!json) return { output, exitCode };
+  const result = await run(file, [...args, ...options, path.basename(tlaFile)], { cwd: path.dirname(tlaFile), signal });
+  if (!json) return result;
   try {
-    return { output: tlcFromJson(output.slice(output.indexOf('{')), ENGINE), exitCode };
+    return { ...result, output: tlcFromJson(result.output.slice(result.output.indexOf('{')), ENGINE) };
   } catch {
-    return { output, exitCode };
+    return result;
   }
 }
 

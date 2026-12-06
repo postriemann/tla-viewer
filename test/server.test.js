@@ -123,6 +123,7 @@ async function checkSpec(id) {
   assert.equal(res.status, 202, await res.text());
   for (const deadline = Date.now() + 15_000; Date.now() < deadline; await new Promise(r => setTimeout(r, 100))) {
     const spec = await (await get(`/api/spec?id=${encodeURIComponent(id)}`)).json();
+    assert.notEqual(spec.check?.status, 'failed', spec.check?.error);
     if (spec.check?.status !== 'running') return spec;
   }
   throw new Error(`check of ${id} did not finish`);
@@ -168,7 +169,8 @@ test('serves each model of a spec, and checks and runs it', async () => {
   assert.equal((await post('/api/check?id=DieHard.tla&model=DieHard_typeok')).status, 202);
   for (const deadline = Date.now() + 15_000; Date.now() < deadline; await new Promise(r => setTimeout(r, 100))) {
     const s = await (await get('/api/spec?id=DieHard.tla&model=DieHard_typeok')).json();
-    if (s.check?.status === 'done') { assert.equal(s.result.status, 'ok'); break; }
+    assert.notEqual(s.check?.status, 'failed', s.check?.error);
+    if (s.check?.status === 'done') { assert.equal(s.result?.status, 'ok', JSON.stringify(s.result)); break; }
   }
   // The other model's result is its own.
   const other = await (await get('/api/spec?id=DieHard.tla')).json();
@@ -177,6 +179,25 @@ test('serves each model of a spec, and checks and runs it', async () => {
   assert.ok(['length', 'deadlock'].includes(run.ended), JSON.stringify(run).slice(0, 200));
   assert.ok(run.trace.length >= 2);
   assert.equal((await fetch(`${viewer.url}/api/example?id=DieHard.tla`, { method: 'POST' })).status, 403);
+});
+
+test('says how a check stopped when the checker reports nothing', async () => {
+  const v = await startViewer({ dir: examples.dir, env: { EVERYSTATE_BINARY: '/usr/bin/false' } });
+  try {
+    const res = await fetch(`${v.url}/api/check?id=TwoPhase.tla`, { method: 'POST', headers: { 'X-TLA-Viewer': '1' } });
+    assert.equal(res.status, 202);
+    let spec;
+    for (const deadline = Date.now() + 5000; Date.now() < deadline; await new Promise(r => setTimeout(r, 50))) {
+      spec = await (await fetch(`${v.url}/api/spec?id=TwoPhase.tla`)).json();
+      if (spec.check?.status !== 'running') break;
+    }
+    assert.equal(spec.check.status, 'failed');
+    assert.equal(spec.check.error, 'everystate exited with code 1 without reporting a result.');
+    // The saved output is still shown.
+    assert.equal(spec.result.headline, 'TCConsistent is violated.');
+  } finally {
+    await v.stop();
+  }
 });
 
 test('--help prints usage', async () => {
