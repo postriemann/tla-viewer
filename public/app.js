@@ -15,8 +15,8 @@ const fmt = n => (n == null ? '?' : n.toLocaleString('en-US'));
 const paragraphs = text => text ? text.split('\n\n').map(p => `<p>${esc(p)}</p>`).join('') : '';
 const specHref = (id, tab = 'overview', line) => `#/spec/${encodeURIComponent(id)}/${tab}${line ? `/${line}` : ''}`;
 
-const STATUS = { holds: 'Holds', held: 'Held until TLC stopped', violated: 'Violated', unchecked: 'Not checked' };
-const STATUS_SHORT = { holds: 'holds', held: 'held until TLC stopped', violated: 'violated', unchecked: 'not checked' };
+const STATUS = { holds: 'Holds', held: 'Held until the check stopped', violated: 'Violated', unchecked: 'Not checked' };
+const STATUS_SHORT = { holds: 'holds', held: 'held until the check stopped', violated: 'violated', unchecked: 'not checked' };
 const RESULT = { ok: 'No errors', error: 'Error found', unknown: 'Incomplete run' };
 const headline = r => r.error?.name ? `<code>${esc(r.error.name)}</code> is violated.` : esc(r.headline);
 
@@ -120,14 +120,15 @@ function viewList({ root, specs }) {
     ${specs.map(s => `
       <a class="spec-card" href="${specHref(s.id)}">
         <div><h2>${esc(s.module || s.id)}</h2><div class="path">${esc(s.id)}</div></div>
-        ${resultStatus(s.result)}
+        ${resultStatus(s.result, s.checking)}
         ${s.summary ? `<p>${esc(s.summary)}</p>` : ''}
         <div class="counts">${plural(s.counts.variables, 'variable')} · ${plural(s.counts.actions, 'action')} · ${plural(s.counts.properties, 'property', 'properties')}</div>
       </a>`).join('')}
   </div>`;
 }
 
-function resultStatus(result) {
+function resultStatus(result, checking = false) {
+  if (checking) return '<span class="status running">Checking</span>';
   if (!result) return '<span class="status none">Not checked</span>';
   return `<span class="status ${result.status}">${RESULT[result.status]}</span>`;
 }
@@ -181,32 +182,67 @@ function viewOverview(spec) {
 
 function resultCard(spec, file) {
   const r = spec.result;
+  const base = file.replace(/\.tla$/, '');
+  let body;
   if (!r) {
-    const base = file.replace(/\.tla$/, '');
-    return `<div class="result">
-      <div class="result-main"><div>
-        <span class="status none">Not checked</span>
-        <span>No TLC output found. Save TLC’s output next to the spec as <code>${esc(base)}.out</code> and it will show up here.</span>
-      </div></div>
-      <div class="cmd">java -jar tla2tools.jar ${esc(file)} | tee ${esc(base)}.out</div>
-    </div>`;
-  }
-  const others = spec.properties.filter(p => p.status !== 'violated');
-  const s = r.stats;
-  return `<div class="result ${r.status}">
+    body = `<div class="result-main"><div>
+      <span class="status ${spec.check?.status === 'running' ? 'running' : 'none'}">${spec.check?.status === 'running' ? 'Checking' : 'Not checked'}</span>
+      <span>${spec.check?.status === 'running' ? `Exploring every reachable state of ${esc(spec.module)}.` : 'Nothing has checked this spec yet.'}</span>
+    </div></div>`;
+  } else {
+    const others = spec.properties.filter(p => p.status !== 'violated');
+    const s = r.stats;
+    body = `
     <div class="result-main">
       <div>
         <span class="status ${r.status}">${RESULT[r.status]}</span>
         <span class="result-title">${headline(r)}</span>
-        ${r.detail ? `<span>${esc(r.detail)}</span>` : ''}
+        ${r.error?.kind === 'other' && r.detail ? `<pre class="detail">${esc(r.detail)}</pre>` : r.detail ? `<span>${esc(r.detail)}</span>` : ''}
       </div>
       ${spec.trace.length ? `<a class="btn" href="${specHref(spec.id, 'trace')}">See the trace →</a>` : ''}
     </div>
-    <div class="result-rest">
+    ${r.error?.kind === 'other' ? '' : `<div class="result-rest">
       ${others.map(p => `<span class="status ${p.status}"><code>${esc(p.name)}</code>&nbsp;${STATUS_SHORT[p.status]}</span>`).join('')}
-      <span class="stats">${fmt(s.distinct)} distinct states · depth ${fmt(s.depth)}${s.duration ? ` · ${esc(s.duration)}` : ''}${s.version ? ` · TLC ${esc(s.version)}` : ''}</span>
-    </div>
+      <span class="stats">${fmt(s.distinct)} distinct states · depth ${fmt(s.depth)}${s.duration ? ` · ${esc(s.duration)}` : ''}</span>
+    </div>`}`;
+  }
+  return `<div class="result ${r && spec.check?.status !== 'running' ? r.status : ''}">${body}${checkRow(spec, base)}</div>`;
+}
+
+// Who produced the result, and running the check (again).
+function checkRow(spec, base) {
+  const c = spec.check;
+  const run = label => `<button class="btn${spec.result ? ' secondary' : ''}" data-check="${esc(spec.id)}">${label}</button>`;
+  if (c?.status === 'running') {
+    return `<div class="check-row"><span class="status running">Checking with ${esc(spec.checker)}</span>
+      <span class="elapsed" data-since="${c.startedAt}">${elapsed(c.startedAt)}</span>
+      <button class="link" data-cancel="${esc(spec.id)}">Cancel</button></div>`;
+  }
+  if (!spec.files.cfg) {
+    return `<div class="check-row">Add <code>${esc(base)}.cfg</code> next to the spec to say what to check, then run it here.</div>`;
+  }
+  const engine = spec.result?.stats.engine;
+  const from = spec.resultFrom === 'viewer' ? `Checked with ${esc(engine ?? spec.checker)} ${ago(c.finishedAt)}.`
+    : spec.resultFrom === 'file' ? `From <code>${esc(spec.files.output.split('/').pop())}</code>${engine ? `, written by ${esc(engine)}` : ''}.`
+    : `Runs ${esc(spec.checker)}, a TLC-compatible checker. No Java needed.`;
+  return `<div class="check-row">
+    ${spec.result ? '' : run('Run check')}
+    ${c?.stale ? '<span class="stale">The spec has changed since this check.</span>' : ''}
+    ${c?.error ? `<span class="stale">The check couldn’t run: ${esc(c.error)}</span>` : ''}
+    ${state.checkError?.id === spec.id ? `<span class="stale">${esc(state.checkError.message)}</span>` : ''}
+    <span>${from}</span>
+    ${spec.result ? run(c?.stale ? 'Run again' : spec.resultFrom === 'viewer' ? 'Run again' : 'Run check') : ''}
   </div>`;
+}
+
+function elapsed(since) {
+  const s = Math.max(0, Math.round((Date.now() - since) / 1000));
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
+}
+
+function ago(at) {
+  const s = Math.round((Date.now() - at) / 1000);
+  return s < 45 ? 'just now' : s < 3600 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`;
 }
 
 function lifecycle(l) {
@@ -310,7 +346,7 @@ function viewTrace(spec) {
   return `
   <div class="head">
     <h1>${r ? headline(r) : 'Trace'}</h1>
-    <p class="intro">The behavior TLC found, one step at a time. Each step lists only what changed.</p>
+    <p class="intro">The behavior the check found, one step at a time. Each step lists only what changed.</p>
   </div>
   <ol class="steps">
     ${spec.trace.map((st, i) => {
@@ -370,7 +406,18 @@ function setChrome(crumb, spec, tab) {
     `<a href="${specHref(spec.id, id)}"${id === tab ? ' aria-current="page"' : ''}>${label}${n != null ? `<span class="n">${n}</span>` : ''}</a>`).join('');
 }
 
-const state = { file: 'tla' };
+const state = { file: 'tla', checkError: null };
+
+async function check(id, method) {
+  state.checkError = null;
+  const res = await fetch(`/api/check?id=${encodeURIComponent(id)}`, { method, headers: { 'X-TLA-Viewer': '1' } });
+  if (!res.ok) state.checkError = { id, message: (await res.json().catch(() => ({}))).error || `${res.status} ${res.statusText}` };
+  render({ keepScroll: true });
+}
+
+setInterval(() => {
+  for (const el of document.querySelectorAll('[data-since]')) el.textContent = elapsed(Number(el.dataset.since));
+}, 1000);
 
 function parseRoute() {
   const m = /^#\/spec\/([^/]+)(?:\/(\w+))?(?:\/(\d+))?$/.exec(location.hash);
@@ -412,6 +459,10 @@ document.addEventListener('click', e => {
   const ref = e.target.closest('.t-ref');
   if (ref) { showCard(ref); return; }
   if (!e.target.closest('#card')) hideCard();
+  const run = e.target.closest('[data-check]');
+  if (run) { run.disabled = true; check(run.dataset.check, 'POST'); return; }
+  const cancel = e.target.closest('[data-cancel]');
+  if (cancel) { cancel.disabled = true; check(cancel.dataset.cancel, 'DELETE'); return; }
   const sym = e.target.closest('[data-symbols]');
   if (sym) { prefs.symbols = sym.dataset.symbols === '1'; render({ keepScroll: true }); return; }
   const file = e.target.closest('[data-file]');

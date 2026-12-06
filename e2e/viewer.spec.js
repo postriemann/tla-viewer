@@ -55,8 +55,8 @@ test('steps through the counterexample', async ({ page }) => {
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('TCConsistent is violated.');
   const steps = page.locator('.step');
   await expect(steps).toHaveCount(10);
-  await expect(steps.nth(7)).toContainText('RMChooseToAbort(r3)');
-  await expect(steps.nth(7).locator('.changes')).toHaveText('rmState[r3]"prepared"→"aborted"');
+  await expect(steps.nth(3)).toContainText('RMChooseToAbort(r1)');
+  await expect(steps.nth(3).locator('.changes')).toHaveText('rmState[r1]"prepared"→"aborted"');
   await expect(steps.last().locator('.verdict')).toHaveText('TCConsistent is false in this state.');
   await steps.nth(8).getByText('Full state').click();
   await expect(steps.nth(8).locator('.state')).toContainText('tmState"committed"');
@@ -74,12 +74,22 @@ test('switches the source between symbols and ASCII, and shows the model', async
   await expect(page.locator('.code')).toContainText('INVARIANT TPTypeOK TCConsistent');
 });
 
-test('a spec without TLC output says how to get some', async ({ page }) => {
+test('runs a check from the page', async ({ page }) => {
   await open(page, '#/spec/DieHard.tla/overview');
-  await expect(page.locator('.result')).toContainText('java -jar tla2tools.jar DieHard.tla | tee DieHard.out');
+  const result = page.locator('.result');
+  await expect(result).toContainText('Nothing has checked this spec yet.');
   await expect(page.getByRole('link', { name: /^Trace/ })).toHaveCount(0);
+
+  await result.getByRole('button', { name: 'Run check' }).click();
+  await expect(result).toContainText('NotSolved is violated.');
+  await expect(result).toContainText(/Checked with everystate [\d.]+ just now\./);
+  await expect(result.getByRole('button', { name: 'Run again' })).toBeVisible();
+
+  await result.getByRole('link', { name: 'See the trace →' }).click();
+  await expect(page.locator('.step')).toHaveCount(7);
+  await expect(page.locator('.step').last().locator('.verdict')).toHaveText('NotSolved is false in this state.');
   await page.getByRole('link', { name: /^Properties/ }).click();
-  await expect(page.locator('.prop')).toHaveCount(2);
+  await expect(page.locator('.prop', { hasText: 'NotSolved' })).toContainText('Violated');
   await expect(page.locator('.prop', { hasText: 'NotSolved' })).toContainText('TLC finds a solution');
 });
 
@@ -135,4 +145,6 @@ test('updates when a spec changes on disk', async ({ page }) => {
     await writeFile(file, `${source}\\* save ${++saves}\n`);
     await expect(page.locator('.row', { hasText: 'small' })).toContainText('Water in the small jug.', { timeout: 1000 });
   }).toPass();
+  // The check run earlier no longer matches the spec.
+  await expect(page.locator('.check-row')).toContainText('The spec has changed since this check.');
 });

@@ -116,6 +116,48 @@ test('picks up new specs without a restart', async () => {
   assert.equal(counter.actions[0].inline, "x' = x + 1");
 });
 
+// Starts a check through the API and waits for it to finish.
+async function checkSpec(id) {
+  const res = await fetch(`${viewer.url}/api/check?id=${encodeURIComponent(id)}`, { method: 'POST', headers: { 'X-TLA-Viewer': '1' } });
+  assert.equal(res.status, 202, await res.text());
+  for (const deadline = Date.now() + 15_000; Date.now() < deadline; await new Promise(r => setTimeout(r, 100))) {
+    const spec = await (await get(`/api/spec?id=${encodeURIComponent(id)}`)).json();
+    if (spec.check?.status !== 'running') return spec;
+  }
+  throw new Error(`check of ${id} did not finish`);
+}
+
+test('runs a check and shows its result in place of saved output', async () => {
+  const spec = await checkSpec('DieHard.tla');
+  assert.equal(spec.check.status, 'done');
+  assert.equal(spec.resultFrom, 'viewer');
+  assert.equal(spec.result.headline, 'NotSolved is violated.');
+  assert.equal(spec.result.stats.engine, spec.checker);
+  assert.equal(spec.trace.length, 7);
+  assert.deepEqual(spec.properties.map(p => [p.name, p.status]), [['TypeOK', 'held'], ['NotSolved', 'violated']]);
+  assert.equal(spec.check.stale, false);
+  const { specs } = await (await get('/api/specs')).json();
+  assert.equal(specs.find(s => s.id === 'DieHard.tla').result.status, 'error');
+});
+
+test('marks a result out of date when the spec changes', async () => {
+  const file = path.join(examples.dir, 'DieHard.tla');
+  await writeFile(file, (await readFile(file, 'utf8')) + '\\* edited\n');
+  const spec = await (await get('/api/spec?id=DieHard.tla')).json();
+  assert.equal(spec.check.stale, true);
+});
+
+test('refuses checks it should not run', async () => {
+  const post = (id, headers = { 'X-TLA-Viewer': '1' }) => fetch(`${viewer.url}/api/check?id=${encodeURIComponent(id)}`, { method: 'POST', headers });
+  assert.equal((await post('DieHard.tla', {})).status, 403, 'without the header another site could send');
+  assert.equal((await post('Nope.tla')).status, 404);
+  const noModel = await post('Counter.tla');
+  assert.equal(noModel.status, 409);
+  assert.match((await noModel.json()).error, /Add Counter\.cfg/);
+  const cancel = await fetch(`${viewer.url}/api/check?id=DieHard.tla`, { method: 'DELETE', headers: { 'X-TLA-Viewer': '1' } });
+  assert.equal(cancel.status, 404, 'nothing is running');
+});
+
 test('--help prints usage', async () => {
   const { code, stdout } = await runCli(['--help']);
   assert.equal(code, 0);

@@ -12,8 +12,12 @@ export function parseTlcOutput(raw) {
   // Tool mode (-tool) wraps messages in @!@!@ markers; drop the markers and keep the text.
   const lines = raw.split(/\r?\n/).filter(l => !/^@!@!@(STARTMSG|ENDMSG)/.test(l));
   const text = lines.join('\n');
+  // everystate writes TLC's banner but names itself, e.g. "TLC2 Version 2.19 ... (everystate 0.4.6)".
+  const everystate = /\(everystate ([\w.-]+)\)/.exec(text)?.[1];
+  const tlc = /TLC2 Version (\S+)/.exec(text)?.[1];
   const out = {
-    version: /TLC2 Version (\S+)/.exec(text)?.[1] ?? null,
+    version: tlc ?? null,
+    engine: everystate ? `everystate ${everystate}` : tlc ? `TLC ${tlc}` : null,
     started: /Starting\.\.\. \(([^)]+)\)/.exec(text)?.[1] ?? null,
     workers: num(/with (\d+) workers?/.exec(text)?.[1]),
     completed: /Model checking completed\. No error has been found\./.test(text),
@@ -31,10 +35,23 @@ export function parseTlcOutput(raw) {
   else if ((m = /Error: Action property (\S+) is violated/.exec(text))) out.error = { kind: 'action', name: m[1] };
   else if (/Error: Temporal properties were violated/.test(text)) out.error = { kind: 'temporal', name: null };
   else if (/Error: Deadlock reached/.test(text)) out.error = { kind: 'deadlock', name: null };
-  else if ((m = /^Error: (.+)$/m.exec(text))) out.error = { kind: 'other', name: null, message: m[1] };
+  else if ((m = /^Error: (.+)$/m.exec(text))) out.error = { kind: 'other', name: null, ...otherError(lines) };
 
   out.trace = parseTrace(lines);
   return out;
+}
+
+const BOILERPLATE = /^(TLC2 Version|Running |Parsing file|Semantic processing|Starting\.\.\.|Computing initial|Finished computing|Implied-temporal|Finished in|\s*$)/;
+
+// An error that isn't a property violation, such as a syntax error or a missing config. TLC prints the
+// details around its "Error:" line: a syntax error just before it, a config problem just after.
+function otherError(lines) {
+  const at = lines.findIndex(l => l.startsWith('Error: '));
+  const message = [lines[at].slice('Error: '.length)];
+  for (let i = at + 1; i < lines.length && !BOILERPLATE.test(lines[i]); i++) message.push(lines[i].trim());
+  const before = [];
+  for (let i = at - 1; i >= 0 && !BOILERPLATE.test(lines[i]); i--) before.unshift(lines[i].trim());
+  return { message: message.join(' '), detail: before.join('\n') || null };
 }
 
 function parseTrace(lines) {
@@ -78,6 +95,36 @@ function parseAction(label) {
   const m = /^(\S+?)(?:\((.*)\))? line (\d+), col (\d+) to line (\d+), col (\d+) of module (\S+)$/.exec(label);
   if (m) return { name: m[1], args: m[2] ?? null, line: Number(m[3]), endLine: Number(m[5]), module: m[7] };
   return { name: label };
+}
+
+// everystate's WebAssembly build reports only JSON. Rewrite it in TLC's format, so every result is
+// read the same way. (It has no line numbers for actions, so the trace can't link to the source.)
+export function tlcFromJson(json, engine = 'everystate') {
+  const r = typeof json === 'string' ? JSON.parse(json) : json;
+  const lines = [`TLC2 Version 2.19 (${engine})`];
+  if (r.status === 'setup-error') {
+    lines.push(r.message, `Error: ${r.kind === 'config' ? 'Problem with the model configuration.' : 'Parsing or semantic analysis failed.'}`);
+    return lines.join('\n');
+  }
+  lines.push({
+    ok: 'Model checking completed. No error has been found.',
+    invariant: `Error: Invariant ${r.name} is violated.`,
+    action: `Error: Action property ${r.name} is violated.`,
+    deadlock: 'Error: Deadlock reached.',
+    liveness: 'Error: Temporal properties were violated.',
+    temporal: 'Error: Temporal properties were violated.',
+  }[r.status] ?? `Error: ${r.message ?? r.status}`);
+  if (r.trace?.length) {
+    lines.push('Error: The behavior up to this point is:');
+    r.trace.forEach((step, i) => {
+      lines.push(`State ${i + 1}: <${step.action ?? 'Initial predicate'}>`);
+      for (const [name, value] of Object.entries(step.state)) lines.push(`/\\ ${name} = ${value}`);
+      lines.push('');
+    });
+  }
+  if (r.generated != null) lines.push(`${r.generated} states generated, ${r.distinct} distinct states found, ${r.queue ?? 0} states left on queue.`);
+  if (r.depth != null) lines.push(`The depth of the complete state graph search is ${r.depth}.`);
+  return lines.join('\n');
 }
 
 /* ---------- TLC values ---------- */

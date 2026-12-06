@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { buildSpec } from '../src/spec.js';
 import { parseCfg } from '../src/cfg.js';
-import { parseValue, show, diff } from '../src/tlc.js';
+import { parseTlcOutput, tlcFromJson, parseValue, show, diff } from '../src/tlc.js';
 
 const example = name => readFileSync(new URL(`../examples/specs/${name}`, import.meta.url), 'utf8');
 
@@ -75,12 +75,44 @@ test('gives each property a status from the TLC output', () => {
 test('reads the TLC result and trace', () => {
   assert.equal(twoPhase.result.status, 'error');
   assert.deepEqual(twoPhase.result.error, { kind: 'invariant', name: 'TCConsistent' });
-  assert.equal(twoPhase.result.stats.distinct, 221);
+  assert.equal(twoPhase.result.stats.distinct, 436);
+  assert.equal(twoPhase.result.stats.engine, 'everystate 0.4.6');
   assert.equal(twoPhase.trace.length, 10);
   const last = twoPhase.trace[9];
-  assert.deepEqual(last.action, { name: 'RMRcvCommitMsg', args: 'r1', line: 63, endLine: 65, module: 'TwoPhase' });
-  assert.deepEqual(last.changes, [{ path: 'rmState[r1]', from: '"prepared"', to: '"committed"' }]);
+  assert.deepEqual(last.action, { name: 'RMRcvCommitMsg', args: 'r2', line: 63, endLine: 65, module: 'TwoPhase' });
+  assert.deepEqual(last.changes, [{ path: 'rmState[r2]', from: '"prepared"', to: '"committed"' }]);
   assert.equal(dieHard.result, null);
+});
+
+test('keeps the details of errors that are not violations', () => {
+  const syntax = parseTlcOutput([
+    'TLC2 Version 2.19 of 08 August 2024 (everystate 0.4.6)',
+    'Parsing file Broken.tla',
+    "Expected expression but found '====' at line 5, col 1 of module Broken",
+    'Error: Parsing or semantic analysis failed.',
+    'Finished in 00s at (2026-12-06 16:26:33)',
+  ].join('\n'));
+  assert.deepEqual(syntax.error, {
+    kind: 'other', name: null, message: 'Parsing or semantic analysis failed.',
+    detail: "Expected expression but found '====' at line 5, col 1 of module Broken",
+  });
+  const config = parseTlcOutput('Error: TLC encountered the following error reading the configuration file Broken.cfg:\nFile not found.\nFinished in 00s');
+  assert.equal(config.error.message, 'TLC encountered the following error reading the configuration file Broken.cfg: File not found.');
+});
+
+test("reads everystate's JSON results the same way as its TLC-format output", () => {
+  const json = {
+    status: 'invariant', name: 'NotSolved', generated: 73, distinct: 14, queue: 1, depth: 7,
+    trace: [{ action: null, state: { big: '0', small: '0' } }, { action: 'FillBig', state: { big: '5', small: '0' } }],
+  };
+  const out = parseTlcOutput(tlcFromJson(json, 'everystate 0.4.6'));
+  assert.equal(out.engine, 'everystate 0.4.6');
+  assert.deepEqual(out.error, { kind: 'invariant', name: 'NotSolved' });
+  assert.deepEqual([out.distinct, out.depth], [14, 7]);
+  assert.deepEqual(out.trace.map(s => s.action), [{ name: null, initial: true }, { name: 'FillBig' }]);
+  assert.deepEqual(out.trace[1].changes, [{ path: 'big', from: '0', to: '5' }]);
+  const broken = parseTlcOutput(tlcFromJson({ status: 'setup-error', kind: 'parse', message: 'Expected expression' }));
+  assert.deepEqual([broken.error.message, broken.error.detail], ['Parsing or semantic analysis failed.', 'Expected expression']);
 });
 
 test('parses TLC values and diffs them', () => {

@@ -1,5 +1,6 @@
 // Finds the specs under a directory and loads each one with its config and TLC output.
 
+import { createHash } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { buildSpec, summarizeSpec } from './spec.js';
@@ -30,7 +31,16 @@ export async function findSpecFiles(root) {
 const toId = (root, file) => path.relative(root, file).split(path.sep).join('/');
 const readIfExists = file => readFile(file, 'utf8').catch(() => null);
 
-export async function loadSpec(root, file) {
+// Identifies what a check ran against, so a result can tell when the spec has changed since.
+export async function fingerprint(file) {
+  const base = file.slice(0, -'.tla'.length);
+  const [source, cfgSource] = await Promise.all([readFile(file, 'utf8'), readIfExists(base + '.cfg')]);
+  return createHash('sha256').update(source).update('\0').update(cfgSource ?? '').digest('hex');
+}
+
+// `run` is the latest check run from the viewer, if any (see server.js). A finished run's result
+// takes the place of TLC output saved on disk; while a check runs, the previous result stays.
+export async function loadSpec(root, file, run = null) {
   const base = file.slice(0, -'.tla'.length);
   const source = await readFile(file, 'utf8');
   const cfgFile = base + '.cfg';
@@ -46,22 +56,34 @@ export async function loadSpec(root, file) {
     cfg: cfgSource != null ? toId(root, cfgFile) : null,
     output: outputFile ? toId(root, outputFile) : null,
   };
+  const finished = run?.status === 'done' ? run : run?.previous ?? null;
+  if (finished) outputSource = finished.output;
+  const check = run && {
+    status: run.status,
+    startedAt: run.startedAt,
+    finishedAt: finished?.finishedAt ?? null,
+    error: run.error ?? null,
+    stale: !!finished && finished.hash !== await fingerprint(file),
+  };
   try {
-    return buildSpec({ id, source, cfgSource, outputSource, files });
+    return { ...buildSpec({ id, source, cfgSource, outputSource, files }), check, resultFrom: finished ? 'viewer' : outputFile ? 'file' : null };
   } catch (err) {
     // A spec the reader can't follow should still show up, with its source.
     return { id, files, module: path.basename(base), doc: '', error: String(err.message || err), source, cfgSource, constants: [], variables: [], actions: [], properties: [], lifecycles: [], definitions: [], theorems: [], extends: [], spec: {}, result: null, trace: [] };
   }
 }
 
-export async function listSpecs(root) {
+export async function findSpec(root, id) {
+  return (await findSpecFiles(root)).find(f => toId(root, f) === id) ?? null;
+}
+
+export async function listSpecs(root, runs = new Map()) {
   const files = await findSpecFiles(root);
-  const specs = await Promise.all(files.map(f => loadSpec(root, f)));
+  const specs = await Promise.all(files.map(f => loadSpec(root, f, runs.get(toId(root, f)))));
   return specs.map(summarizeSpec);
 }
 
-export async function getSpec(root, id) {
-  const files = await findSpecFiles(root);
-  const file = files.find(f => toId(root, f) === id);
-  return file ? loadSpec(root, file) : null;
+export async function getSpec(root, id, runs = new Map()) {
+  const file = await findSpec(root, id);
+  return file ? loadSpec(root, file, runs.get(id)) : null;
 }

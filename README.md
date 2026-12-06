@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/postriemann/tla-viewer/actions/workflows/ci.yml/badge.svg)](https://github.com/postriemann/tla-viewer/actions/workflows/ci.yml)
 
-See what your TLA+ specs model, in the browser: the state variables, the actions that change them, the invariants and properties TLC checks, and any counterexample TLC found, one step at a time.
+See what your TLA+ specs model, in the browser: the state variables, the actions that change them, the invariants and properties to check, and any counterexample, one step at a time. Model-check a spec from the page, with no Java needed.
 
 ```sh
 npx tla-viewer
@@ -12,25 +12,29 @@ Run it in a project and it finds every `.tla` file under `./specs` (or the curre
 
 ## What it shows
 
-- **Specs:** every module found, with its summary and the result of the last TLC run.
+- **Specs:** every module found, with its summary and the result of its last check.
 - **Overview:** the module comment, constants with the values the model gives them, and each variable with its comment, type (from the type invariant) and initial value. For variables that take a few string values, it shows which actions move them between values. It also lists each action in the next-state relation with what it needs (its conditions), what it changes and what it keeps.
 - **Properties:** each invariant and temporal property, with its definition and whether it held.
-- **Trace:** TLC's counterexample, step by step, listing only what changed in each step.
+- **Trace:** the counterexample, step by step, listing only what changed in each step.
 - **Source:** the spec and its model, with operators shown as symbols (∧, ∈, ≜) or ASCII.
+
+## Checking a spec
+
+Press **Run check** on a spec's overview. The viewer checks it against `Spec.cfg` with [everystate](https://github.com/mattzcarey/everystate), a TLC-compatible model checker that ships as a native binary for Linux, macOS and Windows (with a WebAssembly fallback), so there is nothing else to install. The page shows the result when the check finishes, and says so if you change the spec afterwards.
+
+Results are kept while the viewer runs. everystate's authors check it against TLC on the tlaplus/Examples models, but it is not TLC. For TLC's own answer, run TLC and save its output next to the spec; the viewer reads that too:
+
+```sh
+java -jar tla2tools.jar Spec.tla | tee Spec.out
+```
 
 ## Where it looks
 
 | File | Used for |
 | --- | --- |
 | `Spec.tla` | The module. Every `.tla` file under the directory is listed. |
-| `Spec.cfg` | The model TLC checks: which formula is the spec, constant values, invariants and properties. |
-| `Spec.out` (or `.tlc.out`, `.tlc`, `.log`) | TLC's console output: the result, statistics and error trace. |
-
-To get TLC output the viewer can read, save it next to the spec:
-
-```sh
-java -jar tla2tools.jar Spec.tla | tee Spec.out
-```
+| `Spec.cfg` | The model to check: which formula is the spec, constant values, invariants and properties. |
+| `Spec.out` (or `.tlc.out`, `.tlc`, `.log`) | Saved output from TLC or everystate: the result, statistics and error trace. A check run from the page takes its place. |
 
 It skips `node_modules`, hidden directories, TLC's `states/` directory, Toolbox `*.toolbox` directories and the `*_TTrace_*.tla` files TLC writes after a violation.
 
@@ -47,11 +51,11 @@ tla-viewer [dir] [options]
 
 ## How it reads specs
 
-The viewer has its own lightweight reader, not SANY, so it needs no Java and no dependencies. It relies on common layout conventions: top-level definitions start in column 1, and bulleted `/\` and `\/` lists are aligned. When it can't work something out, it shows the source instead of guessing. Without a `.cfg`, it finds invariants from `THEOREM Spec => []Inv` and from names like `TypeOK`, and marks them as not checked.
+The viewer has its own lightweight reader, not SANY, so it needs no Java. It relies on common layout conventions: top-level definitions start in column 1, and bulleted `/\` and `\/` lists are aligned. When it can't work something out, it shows the source instead of guessing. Without a `.cfg`, it finds invariants from `THEOREM Spec => []Inv` and from names like `TypeOK`, and marks them as not checked.
 
 ## Development
 
-The viewer needs Node 22 or later and has no dependencies. The repo has a Nix flake that provides Node and the Chromium build Playwright needs. With [direnv](https://direnv.net), run `direnv allow` once and the shell loads whenever you `cd` in. Without it, use `nix develop`.
+The viewer needs Node 22 or later. Its one dependency is everystate, pinned to an exact version because it is new and changing quickly. The repo has a Nix flake that provides Node and the Chromium build Playwright needs. With [direnv](https://direnv.net), run `direnv allow` once and the shell loads whenever you `cd` in. Without it, use `nix develop`.
 
 Entering the shell installs npm dependencies whenever `package-lock.json` has changed, so there is no separate install step.
 
@@ -68,7 +72,8 @@ Playwright only runs with browsers built for its exact version. The shell pins `
 
 - `src/tla.js`, `src/cfg.js` and `src/tlc.js` read modules, model configs and TLC output.
 - `src/spec.js` combines them into what the page shows.
+- `src/check.js` runs everystate; `src/server.js` keeps each spec's latest run.
 - `src/scan.js` and `src/server.js` find specs on disk and serve the page and a small JSON API.
 - `public/` is the page itself: plain HTML, CSS and JS modules, with no build step. `public/lexer.js` is shared with the server.
 
-`examples/specs/TwoPhase.out` is a hand-written sample in TLC's output format. Its trace follows the spec's actions, but its statistics are made up. Run TLC to get real ones.
+`examples/specs/TwoPhase.out` is everystate's output for that spec, saved with the file path shortened, so the example shows a result before anything is run.
