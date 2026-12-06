@@ -149,6 +149,7 @@ h3.group { font-family: var(--sans); font-size: 12px; font-weight: 500; letter-s
 .moves { display: flex; flex-direction: column; gap: 6px; padding: 16px 18px; border-radius: 12px; background: var(--surface); }
 .move { display: grid; grid-template-columns: 110px 20px 110px minmax(0, 1fr); gap: 8px; align-items: center; }
 .move .arrow { color: var(--ink-3); text-align: center; font-family: var(--sans); }
+.moves .unclear { font-family: var(--sans); font-size: 12.5px; color: var(--ink-3); }
 .move .by { font-family: var(--mono); font-size: 12.5px; color: var(--ink-2); }
 .val { display: inline-block; padding: 2px 8px; border-radius: 6px; text-align: center; background: var(--bg); color: var(--ink-2); font-family: var(--mono); font-size: 12px; line-height: 18px; border: 1px solid var(--line-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .val.initial { background: var(--blue-soft); color: var(--blue-text); border-color: transparent; }

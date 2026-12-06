@@ -62,6 +62,48 @@ test('works out how enum-valued variables move', () => {
   assert.equal(dieHard.lifecycles.length, 0);
 });
 
+test('follows updates into IF branches and helper actions', () => {
+  const door = buildSpec({ id: 'Door.tla', source: [
+    '---- MODULE Door ----',
+    'VARIABLES door, alarm, log',
+    '',
+    'TypeOK == /\\ door \\in {"open", "closed", "locked"}',
+    '          /\\ alarm \\in {"off", "on"}',
+    '          /\\ log \\in {"none", "entry"}',
+    '',
+    'Init == door = "closed" /\\ alarm = "off" /\\ log = "none"',
+    '',
+    'Sound(level) == IF level = "loud" THEN alarm\' = "on" ELSE UNCHANGED alarm',
+    '',
+    'Open == /\\ door = "closed"',
+    "        /\\ door' = \"open\"",
+    '        /\\ UNCHANGED <<alarm, log>>',
+    '',
+    'Close == /\\ door = "open"',
+    "         /\\ IF alarm = \"on\" THEN door' = \"locked\" ELSE door' = \"closed\"",
+    '         /\\ UNCHANGED <<alarm, log>>',
+    '',
+    'Force == /\\ door = "locked"',
+    '         /\\ Sound("loud")',
+    "         /\\ log' = IF alarm = \"on\" THEN \"entry\" ELSE log",
+    '         /\\ UNCHANGED door',
+    '',
+    'Next == Open \\/ Close \\/ Force',
+    'Spec == Init /\\ [][Next]_<<door, alarm, log>>',
+    '====',
+  ].join('\n') });
+  const force = door.actions.find(a => a.name === 'Force');
+  assert.deepEqual(force.guards.map(g => g.text), ['door = "locked"']);
+  assert.deepEqual(force.writes, ['alarm', 'log']);
+  assert.deepEqual(force.unchanged, ['door']);
+  const moves = name => door.lifecycles.find(l => l.variable === name);
+  assert.deepEqual(moves('door').transitions.map(t => `${t.from}->${t.to}`), ['open->closed', 'open->locked', 'closed->open']);
+  assert.deepEqual(moves('alarm').transitions.map(t => `${t.from ?? '*'}->${t.to}:${t.actions}`), ['*->on:Force']);
+  // log is set to "entry" or left as it was: the second isn't a value the viewer can name.
+  assert.deepEqual(moves('log').transitions.map(t => `${t.from ?? '*'}->${t.to}`), ['*->entry']);
+  assert.deepEqual(moves('log').unclear, ['Force']);
+});
+
 test('gives each property a status from the TLC output', () => {
   assert.deepEqual(twoPhase.properties.map(p => [p.name, p.kind, p.status]), [
     ['TPTypeOK', 'invariant', 'held'],

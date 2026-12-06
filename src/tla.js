@@ -265,6 +265,36 @@ export function analyze(src, cfg = null) {
 
   // Expand the next-state relation into its actions.
   const analyses = new Map();
+  // The variables some tokens can set: primed directly, or by an action-level definition they use.
+  const primedBy = new Map();
+  const primedIn = toks => {
+    const out = new Set();
+    toks.forEach((t, j) => {
+      if (t.k === 'prime') {
+        const prev = toks[j - 1];
+        if (prev?.k === 'id' && vars.has(prev.t)) out.add(prev.t);
+        if (prev?.t === '>>') {
+          let k = j - 1, depth = 0;
+          for (; k >= 0; k--) { if (toks[k].t === '>>') depth++; else if (toks[k].t === '<<' && --depth === 0) break; }
+          toks.slice(k, j).filter(u => u.k === 'id' && vars.has(u.t)).forEach(u => out.add(u.t));
+        }
+      } else if (t.k === 'id' && defs.has(t.t) && level.get(t.t) === 2) {
+        if (!primedBy.has(t.t)) { primedBy.set(t.t, new Set()); primedBy.set(t.t, primedIn(defs.get(t.t).body)); }
+        primedBy.get(t.t).forEach(v => out.add(v));
+      }
+    });
+    return out;
+  };
+  // The bodies of the action-level definitions some tokens use, and of those they use in turn.
+  const helperBodies = (toks, seen = new Set()) => {
+    for (const t of toks) {
+      if (t.k !== 'id' || seen.has(t.t) || !defs.has(t.t) || level.get(t.t) !== 2) continue;
+      seen.add(t.t);
+      helperBodies(defs.get(t.t).body, seen);
+    }
+    return [...seen].map(n => defs.get(n).body);
+  };
+
   const analyzeAction = (name) => {
     if (analyses.has(name)) return analyses.get(name);
     const d = defs.get(name);
@@ -289,30 +319,20 @@ export function analyze(src, cfg = null) {
         result.keepLines.push(line);
         continue;
       }
-      if (p.some(t => t.k === 'prime')) {
-        const writes = [];
-        p.forEach((t, j) => {
-          if (t.k !== 'prime') return;
-          const prev = p[j - 1];
-          if (prev?.k === 'id' && vars.has(prev.t)) writes.push(prev.t);
-          if (prev?.t === '>>') {
-            let k = j - 1, depth = 0;
-            for (; k >= 0; k--) { if (p[k].t === '>>') depth++; else if (p[k].t === '<<' && --depth === 0) break; }
-            writes.push(...p.slice(k, j).filter(t => t.k === 'id' && vars.has(t.t)).map(t => t.t));
-          }
-        });
-        result.effects.push({ text: text(src, part), writes: [...new Set(writes)], tokens: p, line });
-      } else if (call && defs.has(call.name) && level.get(call.name) === 2) {
-        const inner = analyzeAction(call.name);
-        result.effects.push({ text: text(src, part), writes: inner.writes, line });
-        result.unchanged.push(...inner.unchanged);
+      // Anything that primes a variable, says UNCHANGED, or uses another action (directly, in an IF
+      // branch or under a quantifier) is an update; everything else is a condition.
+      const updates = p.some(t => t.k === 'prime' || t.t === 'UNCHANGED' || (t.k === 'id' && defs.has(t.t) && level.get(t.t) === 2));
+      if (updates) {
+        result.effects.push({ text: text(src, part), writes: [...primedIn(p)], tokens: p, line });
+        if (call && defs.has(call.name)) result.unchanged.push(...analyzeAction(call.name).unchanged);
       } else {
         result.guards.push({ text: text(src, part), reads: [...new Set(ids)], tokens: p, line });
       }
     }
     result.writes = [...new Set(result.effects.flatMap(e => e.writes))];
     result.reads = [...new Set(result.guards.flatMap(g => g.reads))];
-    result.unchanged = [...new Set(result.unchanged)];
+    // A variable one branch keeps but another sets is changed, not kept.
+    result.unchanged = [...new Set(result.unchanged)].filter(v => !result.writes.includes(v));
     return result;
   };
   function expandTuple(toks) {
@@ -425,14 +445,20 @@ export function analyze(src, cfg = null) {
     spec,
     actions,
     properties: props,
-    lifecycles: lifecycles(variables, actions.filter(a => a.name).map(a => ({ name: a.name, ...analyzeAction(a.name) }))),
+    lifecycles: lifecycles(variables, actions.filter(a => a.name).map(a => {
+      const analysis = analyzeAction(a.name);
+      const tokens = analysis.effects.map(e => e.tokens);
+      return { name: a.name, ...analysis, scan: [...tokens, ...helperBodies(tokens.flat())] };
+    })),
     definitions: mod.definitions.map(d => ({ name: d.name, params: d.params, line: d.line, endLine: d.endLine, doc: d.doc, level: levelName(d.name), role: roleOf(d) })),
     theorems: mod.theorems.map(({ kind, line, text }) => ({ kind, line, text })),
   };
 }
 
 // For variables that take one of a few string values (an enum, or a function into one), work out how
-// each action moves them between values. Only simple, common patterns are recognised.
+// each action moves them between values: where from (its conditions), and where to (the values its
+// updates give, in any IF branch and in the helpers it uses). An action that sets the variable in a
+// way this can't read is listed in `unclear` rather than left out.
 function lifecycles(variables, actions) {
   const out = [];
   const strings = s => [...s.matchAll(/"([^"]*)"/g)].map(m => m[1]);
@@ -451,9 +477,10 @@ function lifecycles(variables, actions) {
       const m = fn ? new RegExp(`^${n} = \\[ .+ \\|-> "([^"]*)" \\]$`).exec(i) : new RegExp(`^${n} = "([^"]*)"$`).exec(i);
       if (m) initial = m[1];
     }
-    const transitions = [];
+    const transitions = [], unclear = [];
     for (const a of actions) {
-      let from = null, to = null;
+      if (!a.writes.includes(n)) continue;
+      let from = null;
       for (const g of a.guards) {
         const s = norm(g.tokens);
         const eq = new RegExp(`^${subject} = "([^"]*)"$`).exec(s);
@@ -461,30 +488,72 @@ function lifecycles(variables, actions) {
         if (eq) from = [eq[1]];
         else if (among) from = strings(among[1]);
       }
-      for (const e of a.effects) {
-        if (!e.tokens) continue;
-        const s = norm(e.tokens);
-        const m = fn
-          ? new RegExp(`^${n} ' = \\[ ${n} EXCEPT ! \\[ [^\\]]+ \\] = "([^"]*)" \\]$`).exec(s)
-          : new RegExp(`^${n} ' = "([^"]*)"$`).exec(s);
-        if (m) to = m[1];
+      const to = new Set();
+      let readable = true;
+      for (const toks of a.scan) {
+        const found = assignedValues(toks, n, !!fn);
+        found.values.forEach(x => to.add(x));
+        readable &&= found.readable;
       }
-      if (to) transitions.push({ from, to, action: a.name });
+      for (const x of to) transitions.push({ from, to: x, action: a.name });
+      if (!readable || !to.size) unclear.push(a.name);
     }
-    if (!transitions.length) continue;
+    if (!transitions.length && !unclear.length) continue;
     const rows = new Map();
     for (const tr of transitions) {
       for (const f of tr.from || [null]) {
+        if (f === tr.to) continue;
         const key = `${f}\u0000${tr.to}`;
         if (!rows.has(key)) rows.set(key, { from: f, to: tr.to, actions: [] });
-        rows.get(key).actions.push(tr.action);
+        if (!rows.get(key).actions.includes(tr.action)) rows.get(key).actions.push(tr.action);
       }
     }
     const order = s => s === null ? states.length : states.indexOf(s);
     out.push({
       variable: n, perKey: !!fn, states, initial,
       transitions: [...rows.values()].sort((a, b) => order(a.from) - order(b.from) || order(a.to) - order(b.to)),
+      unclear,
     });
   }
   return out;
+}
+
+// The string values `name' = …` gives in some tokens: `"x"`, each branch of `IF … THEN "x" ELSE "y"`,
+// and, for a function, the new value in `[name EXCEPT ![k] = "x"]`. `readable` is false if some update
+// gives a value that isn't one of those (such as another variable or an operator's argument).
+function assignedValues(toks, name, fn) {
+  const values = new Set();
+  let readable = true;
+  for (let j = 0; j + 2 < toks.length; j++) {
+    if (!(toks[j].t === name && toks[j + 1].k === 'prime' && toks[j + 2].t === '=')) continue;
+    // The right-hand side runs to the next /\ or \/ outside brackets, or, when the update is itself
+    // a branch of an IF, to that branch's end.
+    const rhs = [];
+    const isIf = toks[j + 3]?.t === 'IF';
+    for (let k = j + 3, depth = 0; k < toks.length; k++) {
+      const t = toks[k];
+      if (OPEN.has(t.t)) depth++;
+      else if (CLOSE.has(t.t) && --depth < 0) break;
+      else if (depth === 0 && (t.t === '/\\' || t.t === '\\/' || (!isIf && (t.t === 'THEN' || t.t === 'ELSE')))) break;
+      rhs.push(t);
+    }
+    const literal = t => t?.k === 'str' ? JSON.parse(t.t) : null;
+    if (rhs.length === 1 && literal(rhs[0]) != null) {
+      values.add(literal(rhs[0]));
+    } else if (fn && rhs[0]?.t === '[' && rhs[1]?.t === name && rhs[2]?.t === 'EXCEPT' && rhs.at(-1)?.t === ']' && rhs.at(-3)?.t === '=' && literal(rhs.at(-2)) != null) {
+      values.add(literal(rhs.at(-2)));
+    } else if (rhs[0]?.t === 'IF') {
+      // Each THEN or ELSE branch should be a single string (or another IF).
+      rhs.forEach((t, i) => {
+        if (t.t !== 'THEN' && t.t !== 'ELSE') return;
+        if (rhs[i + 1]?.t === 'IF') return;
+        const branchEnds = !rhs[i + 2] || rhs[i + 2].t === 'ELSE';
+        if (literal(rhs[i + 1]) != null && branchEnds) values.add(literal(rhs[i + 1]));
+        else readable = false;
+      });
+    } else {
+      readable = false;
+    }
+  }
+  return { values, readable };
 }

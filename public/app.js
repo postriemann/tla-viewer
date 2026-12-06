@@ -260,6 +260,7 @@ function lifecycle(l) {
         ${val(t.to)}
         <span class="by">${t.actions.map(esc).join(', ')}</span>
       </div>`).join('')}
+      ${l.unclear.length ? `<p class="unclear">${l.transitions.length ? 'Also changed by' : 'Changed by'} ${l.unclear.map(a => `<code>${esc(a)}</code>`).join(', ')}, in ways the viewer can’t read.</p>` : ''}
     </div>
   </div>`;
 }
