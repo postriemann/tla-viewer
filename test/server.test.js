@@ -167,6 +167,12 @@ test('explores a spec one step at a time', async () => {
   const r = await step(path);
   assert.equal(r.steps.length, 1);
   assert.equal(r.next.length, 7);
+  const run = await fetch(`${viewer.url}/api/explore?id=TwoPhase.tla`, {
+    method: 'POST', headers: { 'X-TLA-Viewer': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ fromTrace: true }),
+  }).then(r => r.json());
+  assert.equal(run.path.length, 10);
+  assert.equal(run.path[3].label, 'RMChooseToAbort(r1)');
+  assert.deepEqual(run.violation, { name: 'TCConsistent', step: 10 });
   const refused = await fetch(`${viewer.url}/api/explore?id=TwoPhase.tla`, { method: 'POST', body: '{"path":[]}' });
   assert.equal(refused.status, 403);
   const noModel = await fetch(`${viewer.url}/api/explore?id=Counter.tla`, { method: 'POST', headers: { 'X-TLA-Viewer': '1' }, body: '{"path":[]}' });

@@ -70,6 +70,23 @@ export function explore({ root, modules, config, vars, path, modelValues = [] })
   };
 }
 
+// The other way: a TLC value (as parseValue in tlc.js reads it) in everystate's JSON form, so a run
+// from TLC's output, such as a counterexample, can be replayed.
+export function tlaToJson(v) {
+  switch (v.k) {
+    case 'set': case 'seq': return v.items.map(tlaToJson);
+    case 'rec': return Object.fromEntries(v.fields.map(([f, x]) => [f, tlaToJson(x)]));
+    case 'fn': return Object.fromEntries(v.entries.map(([k, x]) => [k.k === 'atom' ? atom(k.v) : JSON.stringify(tlaToJson(k)), tlaToJson(x)]));
+    default: return atom(v.v);
+  }
+}
+
+function atom(t) {
+  if (t.startsWith('"')) return JSON.parse(t);
+  if (t === 'TRUE' || t === 'FALSE') return t === 'TRUE';
+  return /^-?\d+$/.test(t) ? Number(t) : t;
+}
+
 // everystate gives the states it lists as JSON. Show them in TLA+ notation: records and functions as
 // records, sets as sets. Model values (from the config) are bare names; other strings are quoted.
 export function jsonToTla(v, modelValues = new Set()) {

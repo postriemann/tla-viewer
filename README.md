@@ -16,7 +16,7 @@ Run it in a project and it finds every `.tla` file under `./specs` (or the curre
 - **Overview:** the module comment, constants with the values the model gives them, and each variable with its comment, type (from the type invariant) and initial value. For variables that take a few string values, it shows which actions move them between values. It also lists each action in the next-state relation with what it needs (its conditions), what it changes and what it keeps.
 - **Properties:** each invariant and temporal property, with its definition and whether it held.
 - **Trace:** the counterexample, step by step, listing only what changed in each step.
-- **Explore:** step through the spec yourself. Pick what happens next (click, or press its number) and the source alongside highlights the action and notes, line by line, the values its parameters took, the conditions that held and what each update produced. Hover a possible step to preview it. Broken invariants are flagged as you go, and you can undo or jump back along the path.
+- **Explore:** step through a run with the source alongside. Load the counterexample ("Step through it with the source" on the Trace tab) and move along it with ← and → (Home and End jump to either end), or build your own run by picking what happens next (click, or press its number). For each step, the source highlights the action and notes, line by line, the values its parameters took, the conditions that held and what each update produced. Hover a possible step to preview it. Broken invariants are flagged as you go, and choosing a different step part-way along a run replaces the rest of it.
 - **Source:** the spec and its model, with operators shown as symbols (∧, ∈, ≜) or ASCII.
 
 ## Checking a spec

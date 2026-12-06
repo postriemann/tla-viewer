@@ -8,8 +8,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listSpecs, getSpec, findSpec, fingerprint } from './scan.js';
 import { runCheck, ENGINE } from './check.js';
-import { explore } from './explore.js';
+import { explore, tlaToJson } from './explore.js';
 import { parseCfg } from './cfg.js';
+import { parseValue } from './tlc.js';
 import { lex } from '../public/lexer.js';
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
@@ -82,7 +83,7 @@ export function createServer({ root, dev = false }) {
         if (req.headers['x-tla-viewer'] !== '1') return json(res, { error: 'Missing the X-TLA-Viewer header' }, 403);
       }
       if (url.pathname === '/api/explore') {
-        const [status, body] = await exploreSpec(root, url.searchParams.get('id') || '', await readJson(req));
+        const [status, body] = await exploreSpec(root, runs, url.searchParams.get('id') || '', await readJson(req));
         return json(res, body, status);
       }
       if (url.pathname === '/api/check') {
@@ -115,14 +116,22 @@ export function createServer({ root, dev = false }) {
   return server;
 }
 
-// One step of exploring a spec: what can happen after `path`. See explore.js.
-async function exploreSpec(root, id, body) {
+// One step of exploring a spec: what can happen after `path`. See explore.js. With `fromTrace`, the
+// path is the spec's current trace (its counterexample), returned as `path` so the page can keep it.
+async function exploreSpec(root, runs, id, body) {
   const file = await findSpec(root, id);
   if (!file) return [404, { error: 'No spec with that id' }];
   const config = await readFile(file.slice(0, -'.tla'.length) + '.cfg', 'utf8').catch(() => null);
   if (config == null) return [409, { error: `Add ${path.basename(file, '.tla')}.cfg next to the spec to say what to explore.` }];
-  if (!Array.isArray(body?.path)) return [400, { error: 'Send { path: [...] }' }];
-  const spec = await getSpec(root, id);
+  if (!Array.isArray(body?.path) && !body?.fromTrace) return [400, { error: 'Send { path: [...] } or { fromTrace: true }' }];
+  const spec = await getSpec(root, id, runs);
+  const steps = body.fromTrace ? spec.trace.filter(s => s.kind === 'state') : null;
+  if (steps && !steps.length) return [409, { error: 'This spec has no trace to step through.' }];
+  const runPath = steps ? steps.map(s => ({
+    action: s.action?.name ?? null,
+    label: s.action?.name ? `${s.action.name}${s.action.args ? `(${s.action.args})` : ''}` : null,
+    state: Object.fromEntries(Object.entries(s.vars).map(([k, v]) => [k, tlaToJson(parseValue(v))])),
+  })) : body.path;
   // Modules the spec EXTENDS or INSTANCEs are found next to it; standard modules come with everystate.
   const modules = {};
   for (const name of await readdir(path.dirname(file))) {
@@ -130,7 +139,8 @@ async function exploreSpec(root, id, body) {
   }
   const modelValues = parseCfg(config).constants.flatMap(c => lex(c.value).filter(t => t.k === 'id').map(t => t.t));
   try {
-    return [200, explore({ root: spec.module, modules, config, vars: spec.variables.map(v => v.name), path: body.path, modelValues })];
+    const result = explore({ root: spec.module, modules, config, vars: spec.variables.map(v => v.name), path: runPath, modelValues });
+    return [200, steps ? { ...result, path: runPath } : result];
   } catch (err) {
     return [200, { error: err.message }];
   }
