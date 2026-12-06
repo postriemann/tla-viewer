@@ -47,6 +47,9 @@ test('serves the page, and nothing outside public/', async () => {
   assert.match(await page.text(), /<title>TLA Viewer<\/title>/);
   const lexer = await get('/lexer.js');
   assert.match(lexer.headers.get('content-type'), /javascript/);
+  for (const [file, type] of [['/favicon.svg', 'image/svg+xml'], ['/favicon-32.png', 'image/png'], ['/apple-touch-icon.png', 'image/png']]) {
+    assert.equal((await get(file)).headers.get('content-type'), type, file);
+  }
   for (const p of ['/..%2fpackage.json', '/%2e%2e/src/server.js', '/..%2f..%2fpackage.json']) {
     assert.notEqual((await get(p)).status, 200, p);
   }

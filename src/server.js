@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { listSpecs, getSpec } from './scan.js';
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png' };
 
 // With `dev`, pages also reload when the viewer's own files change (for working on the viewer).
 export function createServer({ root, dev = false }) {
