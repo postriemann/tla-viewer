@@ -138,6 +138,32 @@ test('steps through the counterexample alongside the source', async ({ page }) =
   await expect(page.locator('.ex-side')).toHaveCount(0);
 });
 
+test('picks a model, checks it, and steps through an example run', async ({ page }) => {
+  await open(page, '#/spec/DieHard.tla/overview');
+  const picker = page.getByRole('combobox', { name: 'Model' });
+  await expect(picker).toHaveValue('DieHard');
+  await picker.selectOption('DieHard_typeok');
+  await expect(page.getByRole('link', { name: /^Properties/ })).toHaveText('Properties1');
+  const result = page.locator('.result');
+  await expect(result).toContainText('Nothing has checked this spec yet.');
+  await result.getByRole('button', { name: 'Run check' }).click();
+  await expect(result).toContainText('No errors');
+  await result.getByRole('link', { name: 'Step through an example run →' }).click();
+
+  const side = page.locator('.ex-side');
+  await expect(side).toContainText('No counterexample, so here is an example run instead.');
+  await expect(page.locator('.ex-nav')).toContainText(/State 1 of \d+/);
+  await expect(page.locator('#ex-source .ln.run').first()).toContainText('Init ≜');
+  await page.keyboard.press('ArrowRight');
+  await expect(page.locator('.ex-nav')).toContainText('State 2 of');
+  await expect(page.locator('.ex-side h3', { hasText: 'State 2' })).toContainText(/after (Fill|Empty|SmallTo|BigTo)/);
+  await expect(page.locator('#ex-source .ln.run').first()).toContainText(/(Fill|Empty|SmallTo|BigTo)\w* ≜/);
+  // The model stays picked across tabs.
+  await expect(page.getByRole('combobox', { name: 'Model' })).toHaveValue('DieHard_typeok');
+  await side.getByRole('button', { name: 'Another run' }).click();
+  await expect(page.locator('.ex-nav')).toContainText(/State 1 of \d+/);
+});
+
 test('hovering a name shows what it is and where it is defined', async ({ page }) => {
   await open(page, '#/spec/DieHard.tla/source');
   const card = page.getByRole('tooltip');

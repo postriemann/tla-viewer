@@ -104,6 +104,24 @@ test('follows updates into IF branches and helper actions', () => {
   assert.deepEqual(moves('log').unclear, ['Force']);
 });
 
+test('a /\\ list with a \\/ inside is one action, not a choice of actions', () => {
+  const spec = buildSpec({ id: 'Retry.tla', source: [
+    '---- MODULE Retry ----',
+    'VARIABLES stage, failed',
+    'Fail == failed\' = TRUE /\\ UNCHANGED stage',
+    'Commit == /\\ stage = "commit"',
+    '          /\\ \\/ Fail',
+    "             \\/ /\\ stage' = \"done\"",
+    '                /\\ UNCHANGED failed',
+    "Next == Commit \\/ (stage' = stage /\\ UNCHANGED failed)",
+    '====',
+  ].join('\n') });
+  const commit = spec.actions.find(a => a.name === 'Commit');
+  assert.ok(commit, `actions: ${spec.actions.map(a => a.name ?? a.inline).join(', ')}`);
+  assert.deepEqual(commit.guards.map(g => g.text), ['stage = "commit"']);
+  assert.deepEqual(commit.writes.sort(), ['failed', 'stage']);
+});
+
 test('gives each property a status from the TLC output', () => {
   assert.deepEqual(twoPhase.properties.map(p => [p.name, p.kind, p.status]), [
     ['TPTypeOK', 'invariant', 'held'],

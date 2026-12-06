@@ -78,6 +78,8 @@ function parseTrace(lines) {
       current = null;
     }
   }
+  const first = steps.find(s => s.kind === 'state');
+  if (first) first.action = { ...first.action, name: null, initial: true };
   steps.forEach((s, i) => {
     const values = Object.fromEntries(Object.entries(s.vars).map(([k, v]) => [k, parseValue(v)]));
     s.vars = Object.fromEntries(Object.entries(values).map(([k, v]) => [k, show(v)]));

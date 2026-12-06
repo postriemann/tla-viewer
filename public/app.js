@@ -126,7 +126,7 @@ function viewList({ root, specs }) {
         <div><h2>${esc(s.module || s.id)}</h2><div class="path">${esc(s.id)}</div></div>
         ${resultStatus(s.result, s.checking)}
         ${s.summary ? `<p>${esc(s.summary)}</p>` : ''}
-        <div class="counts">${plural(s.counts.variables, 'variable')} · ${plural(s.counts.actions, 'action')} · ${plural(s.counts.properties, 'property', 'properties')}</div>
+        <div class="counts">${plural(s.counts.variables, 'variable')} · ${plural(s.counts.actions, 'action')} · ${plural(s.counts.properties, 'property', 'properties')}${s.counts.models > 1 ? ` · ${s.counts.models} models` : ''}</div>
       </a>`).join('')}
   </div>`;
 }
@@ -203,7 +203,8 @@ function resultCard(spec, file) {
         <span class="result-title">${headline(r)}</span>
         ${r.error?.kind === 'other' && r.detail ? `<pre class="detail">${esc(r.detail)}</pre>` : r.detail ? `<span>${esc(r.detail)}</span>` : ''}
       </div>
-      ${spec.trace.length ? `<a class="btn" href="${specHref(spec.id, 'trace')}">See the trace →</a>` : ''}
+      ${spec.trace.length ? `<a class="btn" href="${specHref(spec.id, 'trace')}">See the trace →</a>`
+        : r.status === 'ok' ? `<a class="btn secondary" href="${specHref(spec.id, 'source')}">Step through an example run →</a>` : ''}
     </div>
     ${r.error?.kind === 'other' ? '' : `<div class="result-rest">
       ${others.map(p => `<span class="status ${p.status}"><code>${esc(p.name)}</code>&nbsp;${STATUS_SHORT[p.status]}</span>`).join('')}
@@ -378,25 +379,55 @@ function viewTrace(spec) {
   </ol>`;
 }
 
-// The source, with the counterexample alongside when there is one: ← and → step through it, and the
-// source shows what each step did. Everything needed is in the trace, so stepping is instant.
-const stepper = { specId: null, at: 0 };
+// The source, with a run alongside: the counterexample when there is one, otherwise an example run
+// that everystate makes up at random. ← and → step through it, and the source shows what each step
+// did. Everything needed is in the run, so stepping is instant.
+const stepper = { key: null, at: 0 };
 const traceStates = spec => spec.trace.filter(s => s.kind === 'state');
+// Example runs by spec, model and version of the files: { trace, ended, seed, length }, { error }, or 'loading'.
+const examples = new Map();
+const exampleKey = spec => `${spec.id}#${spec.model}#${spec.version}`;
+
+function runFor(spec) {
+  const counterexample = traceStates(spec);
+  if (counterexample.length) return { kind: 'counterexample', key: `${spec.id}#${spec.model}#c`, steps: counterexample };
+  if (!spec.files.cfg) return null;
+  const key = exampleKey(spec);
+  const ex = examples.get(key);
+  if (!ex) loadExample(spec);
+  if (!ex || ex === 'loading') return { kind: 'example', key, loading: true, steps: [] };
+  if (ex.error) return { kind: 'example', key, error: ex.error, steps: [] };
+  return { kind: 'example', key: `${key}#${ex.seed}`, steps: ex.trace.filter(s => s.kind === 'state'), ended: ex.ended, length: ex.length };
+}
+
+async function loadExample(spec) {
+  const key = exampleKey(spec);
+  examples.set(key, 'loading');
+  try {
+    const res = await fetch(`/api/example?id=${encodeURIComponent(spec.id)}&model=${encodeURIComponent(spec.model ?? '')}`, { method: 'POST', headers: { 'X-TLA-Viewer': '1' } });
+    examples.set(key, await res.json());
+  } catch (err) {
+    examples.set(key, { error: err.message });
+  }
+  if (lastSpec && exampleKey(lastSpec) === key && parseRoute().tab === 'source') paintSource();
+}
 
 function viewSource(spec, line, file) {
   const symbols = prefs.symbols;
   const showCfg = file === 'cfg' && spec.cfgSource != null;
-  const steps = showCfg ? [] : traceStates(spec);
-  if (stepper.specId !== spec.id) Object.assign(stepper, { specId: spec.id, at: 0 });
+  const run = showCfg ? null : runFor(spec);
+  const steps = run?.steps ?? [];
+  if (stepper.key !== run?.key) Object.assign(stepper, { key: run?.key ?? null, at: 0 });
   stepper.at = Math.min(stepper.at, Math.max(0, steps.length - 1));
-  const focus = steps.length ? annotateStep(spec, steps, stepper.at) : {};
+  const focus = steps.length ? annotateStep(spec, steps, stepper.at, { markInvariant: run.kind === 'counterexample' }) : {};
   const code = codeBlock(showCfg ? spec.cfgSource : spec.source, 1, {
     symbols, anchors: true, mark: showCfg ? null : line, module: !showCfg, run: focus.run, broken: focus.broken, notes: focus.notes,
   });
+  const alongside = !run ? '' : run.kind === 'counterexample' ? ' alongside the counterexample.' : ' alongside an example run.';
   return `
   <div class="head">
     <h1>Source</h1>
-    <p class="intro"><code>${esc(showCfg ? spec.files.cfg : spec.files.tla)}</code>${steps.length ? ' alongside the counterexample. Step through it with ← and →.' : ''}</p>
+    <p class="intro"><code>${esc(showCfg ? spec.files.cfg : spec.files.tla)}</code>${alongside}${steps.length ? ' Step through it with ← and →.' : ''}</p>
   </div>
   <div class="toolbar">
     ${spec.cfgSource != null ? `<div class="toggle" role="group" aria-label="File">
@@ -406,26 +437,37 @@ function viewSource(spec, line, file) {
       <button data-symbols="1" aria-pressed="${symbols}">Symbols</button><button data-symbols="0" aria-pressed="${!symbols}">ASCII</button>
     </div>
   </div>
-  ${steps.length ? `<div class="stepper">
+  ${run ? `<div class="stepper">
     <section class="ex-source" id="ex-source" data-focus="${focus.first ?? ''}">${code}</section>
-    <aside class="ex-side" id="ex-side" aria-live="polite">${stepperPanel(spec, steps)}</aside>
+    <aside class="ex-side" id="ex-side" aria-live="polite">${stepperPanel(spec, run)}</aside>
   </div>` : code}`;
 }
 
-function stepperPanel(spec, steps) {
+function stepperPanel(spec, run) {
+  if (run.loading) return '<p class="muted">Making an example run…</p>';
+  if (run.error) return `<p class="notice">Couldn’t make an example run: ${esc(run.error)}</p><p><button class="btn secondary" data-example="again">Try again</button></p>`;
+  const { steps } = run;
   const at = stepper.at;
   const step = steps[at];
   const label = s => s.action?.name ? `${s.action.name}${s.action.args ? `(${s.action.args})` : ''}` : 'Initial state';
-  const err = spec.result?.error;
-  const broken = err?.name && (err.kind === 'invariant' || err.kind === 'action') ? steps.length : null;
-  const banner = broken
-    ? at + 1 === broken ? `<code>${esc(err.name)}</code> is false in this state.`
-      : `<code>${esc(err.name)}</code> breaks at state ${broken}, further along this run.`
-    : err?.kind === 'deadlock' ? (at === steps.length - 1 ? 'No action can happen in this state: the system is stuck.' : `The system gets stuck at state ${steps.length}.`)
-    : spec.result ? esc(spec.result.headline) : '';
-  const loop = spec.trace.find(s => s.kind === 'loop');
+  let banner = '', note = '', broken = null;
+  if (run.kind === 'counterexample') {
+    const err = spec.result?.error;
+    broken = err?.name && (err.kind === 'invariant' || err.kind === 'action') ? steps.length : null;
+    banner = broken
+      ? at + 1 === broken ? `<code>${esc(err.name)}</code> is false in this state.`
+        : `<code>${esc(err.name)}</code> breaks at state ${broken}, further along this run.`
+      : err?.kind === 'deadlock' ? (at === steps.length - 1 ? 'No action can happen in this state: the system is stuck.' : `The system gets stuck at state ${steps.length}.`)
+      : spec.result ? esc(spec.result.headline) : '';
+  } else {
+    note = `<p class="ex-note">${spec.trace.length ? '' : 'No counterexample, so here is an example run instead. '}everystate chose each step at random; steps that change nothing are left out.
+      ${run.ended === 'deadlock' ? ` After state ${steps.length}, no action can happen.` : ` It stops after ${run.length} steps.`}</p>
+      <p><button class="btn secondary" data-example="again">Another run</button></p>`;
+  }
+  const loop = run.kind === 'counterexample' && spec.trace.find(s => s.kind === 'loop');
   return `
     ${banner ? `<p class="ex-violation">${banner}</p>` : ''}
+    ${note}
     <div class="ex-nav">
       <button class="btn secondary" data-step-to="${at - 1}" aria-label="Previous state" ${at > 0 ? '' : 'disabled'}>←</button>
       <span>State <b>${at + 1}</b> of ${steps.length}</span>
@@ -441,8 +483,8 @@ function stepperPanel(spec, steps) {
 
 // What to highlight in the source for state `at`: the action that led to it, with notes on its lines
 // (the values its parameters took, the conditions that held, what each update produced), or the
-// initial predicate for the first state; and, where an invariant breaks, its definition.
-function annotateStep(spec, steps, at) {
+// initial predicate for the first state; and, in a counterexample's last state, the broken invariant.
+function annotateStep(spec, steps, at, { markInvariant = false } = {}) {
   const step = steps[at];
   const run = new Set(), broken = new Set(), notes = new Map();
   const add = (line, html) => line && notes.set(line, notes.has(line) ? `${notes.get(line)} · ${html}` : html);
@@ -476,7 +518,7 @@ function annotateStep(spec, steps, at) {
     }
   }
   const err = spec.result?.error;
-  const invariant = err?.name && at === steps.length - 1 ? def(err.name) : null;
+  const invariant = markInvariant && err?.name && at === steps.length - 1 ? def(err.name) : null;
   if (invariant) {
     lines(invariant.line, invariant.endLine, broken);
     add(invariant.line, '<span class="ann-bad">✗ false in this state</span>');
@@ -497,7 +539,7 @@ function splitArgs(text) {
 }
 
 function stepTo(at) {
-  const steps = lastSpec ? traceStates(lastSpec) : [];
+  const steps = lastSpec ? runFor(lastSpec)?.steps ?? [] : [];
   if (!steps.length || at < 0 || at >= steps.length || at === stepper.at) return;
   stepper.at = at;
   paintSource();
@@ -519,7 +561,7 @@ function paintSource() {
 
 document.addEventListener('keydown', e => {
   if (!document.getElementById('ex-side') || e.metaKey || e.ctrlKey || e.altKey || /input|textarea|select/i.test(e.target.tagName)) return;
-  const steps = traceStates(lastSpec);
+  const steps = runFor(lastSpec)?.steps ?? [];
   const moves = { ArrowLeft: stepper.at - 1, ArrowRight: stepper.at + 1, Home: 0, End: steps.length - 1 };
   if (e.key in moves) { e.preventDefault(); stepTo(moves[e.key]); }
 });
@@ -536,15 +578,19 @@ function setChrome(crumb, spec, tab) {
     ['source', 'Source'],
   ];
   $tabs.innerHTML = tabs.map(([id, label, n]) =>
-    `<a href="${specHref(spec.id, id)}"${id === tab ? ' aria-current="page"' : ''}>${label}${n != null ? `<span class="n">${n}</span>` : ''}</a>`).join('');
+    `<a href="${specHref(spec.id, id)}"${id === tab ? ' aria-current="page"' : ''}>${label}${n != null ? `<span class="n">${n}</span>` : ''}</a>`).join('')
+    + (spec.models.length > 1 ? `<label class="model-pick">Model <select data-model aria-label="Model">${spec.models.map(m =>
+      `<option value="${esc(m.name)}"${m.name === spec.model ? ' selected' : ''}>${esc(m.name)}</option>`).join('')}</select></label>` : '');
 }
 
-const state = { file: 'tla', checkError: null };
+// `models` remembers the model picked for each spec while the page is open.
+const state = { file: 'tla', checkError: null, models: new Map() };
+const modelParam = id => state.models.has(id) ? `&model=${encodeURIComponent(state.models.get(id))}` : '';
 let lastSpec = null;
 
 async function check(id, method) {
   state.checkError = null;
-  const res = await fetch(`/api/check?id=${encodeURIComponent(id)}`, { method, headers: { 'X-TLA-Viewer': '1' } });
+  const res = await fetch(`/api/check?id=${encodeURIComponent(id)}${modelParam(id)}`, { method, headers: { 'X-TLA-Viewer': '1' } });
   if (!res.ok) state.checkError = { id, message: (await res.json().catch(() => ({}))).error || `${res.status} ${res.statusText}` };
   render({ keepScroll: true });
 }
@@ -571,7 +617,7 @@ async function render({ keepScroll = false } = {}) {
       document.title = 'TLA Viewer';
       $main.innerHTML = viewList(await api('/api/specs'));
     } else {
-      const spec = await api(`/api/spec?id=${encodeURIComponent(route.id)}`);
+      const spec = await api(`/api/spec?id=${encodeURIComponent(route.id)}${modelParam(route.id)}`);
       names = nameIndex(spec);
       card.specId = spec.id;
       const tab = route.tab === 'trace' && !spec.trace.length ? 'overview' : route.tab;
@@ -579,7 +625,7 @@ async function render({ keepScroll = false } = {}) {
       setChrome(spec.id, spec, tab);
       const views = { overview: viewOverview, properties: viewProperties, trace: viewTrace, source: s => viewSource(s, route.line, state.file) };
       lastSpec = spec;
-      $main.classList.toggle('wide', tab === 'source' && traceStates(spec).length > 0);
+      $main.classList.toggle('wide', tab === 'source' && !!spec.files.cfg && state.file !== 'cfg');
       $main.innerHTML = (views[tab] || viewOverview)(spec);
       if (tab === 'source' && route.line && !keepScroll) {
         document.getElementById(`L${route.line}`)?.scrollIntoView({ block: 'center' });
@@ -599,6 +645,7 @@ document.addEventListener('click', e => {
   if (!e.target.closest('#card')) hideCard();
   const to = e.target.closest('[data-step-to]');
   if (to) { stepTo(Number(to.dataset.stepTo)); return; }
+  if (e.target.closest('[data-example]') && lastSpec) { examples.delete(exampleKey(lastSpec)); paintSource(); return; }
   const run = e.target.closest('[data-check]');
   if (run) { run.disabled = true; check(run.dataset.check, 'POST'); return; }
   const cancel = e.target.closest('[data-cancel]');
@@ -610,6 +657,13 @@ document.addEventListener('click', e => {
 });
 
 window.addEventListener('hashchange', () => { state.file = 'tla'; render(); });
+
+document.addEventListener('change', e => {
+  const select = e.target.closest('[data-model]');
+  if (!select || !lastSpec) return;
+  state.models.set(lastSpec.id, select.value);
+  render({ keepScroll: true });
+});
 
 /* ---------- hover card: what a name means, where it is defined ---------- */
 

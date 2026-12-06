@@ -22,7 +22,7 @@ export function summarizeSpec(spec) {
   return {
     id: spec.id, module: spec.module, files: spec.files,
     summary: spec.doc.split('\n\n')[0] || '',
-    counts: { variables: spec.variables.length, actions: spec.actions.length, properties: spec.properties.length },
+    counts: { variables: spec.variables.length, actions: spec.actions.length, properties: spec.properties.length, models: spec.models?.length ?? 0 },
     result: spec.result ? { status: spec.result.status, headline: spec.result.headline } : null,
     checking: spec.check?.status === 'running',
   };

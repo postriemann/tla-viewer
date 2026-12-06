@@ -36,6 +36,9 @@ function stripParens(toks) {
 export function splitJunction(toks, op) {
   toks = stripParens(toks);
   if (!toks.length) return [];
+  // A bulleted list of the other kind is one whole: \/ inside a /\ list doesn't split the list.
+  const other = op === '/\\' ? '\\/' : '/\\';
+  if (toks[0].t === other) return [toks];
   const parts = [];
   let depth = 0, start = 0;
   if (toks[0].t === op) {

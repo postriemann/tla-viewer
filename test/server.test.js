@@ -22,7 +22,8 @@ test('lists the specs it finds', async () => {
   const { specs } = await res.json();
   assert.deepEqual(specs.map(s => [s.id, s.result?.status ?? null]), [['DieHard.tla', null], ['TwoPhase.tla', 'error']]);
   assert.deepEqual(specs[1].files, { tla: 'TwoPhase.tla', cfg: 'TwoPhase.cfg', output: 'TwoPhase.out' });
-  assert.deepEqual(specs[1].counts, { variables: 4, actions: 7, properties: 3 });
+  assert.deepEqual(specs[1].counts, { variables: 4, actions: 7, properties: 3, models: 1 });
+  assert.equal(specs[0].counts.models, 2);
 });
 
 test('serves a spec with its result and trace', async () => {
@@ -156,6 +157,26 @@ test('refuses checks it should not run', async () => {
   assert.match((await noModel.json()).error, /Add Counter\.cfg/);
   const cancel = await fetch(`${viewer.url}/api/check?id=DieHard.tla`, { method: 'DELETE', headers: { 'X-TLA-Viewer': '1' } });
   assert.equal(cancel.status, 404, 'nothing is running');
+});
+
+test('serves each model of a spec, and checks and runs it', async () => {
+  const spec = await (await get('/api/spec?id=DieHard.tla&model=DieHard_typeok')).json();
+  assert.deepEqual(spec.models.map(m => m.name), ['DieHard', 'DieHard_typeok']);
+  assert.equal(spec.model, 'DieHard_typeok');
+  assert.deepEqual(spec.properties.map(p => p.name), ['TypeOK']);
+  const post = path => fetch(viewer.url + path, { method: 'POST', headers: { 'X-TLA-Viewer': '1' } });
+  assert.equal((await post('/api/check?id=DieHard.tla&model=DieHard_typeok')).status, 202);
+  for (const deadline = Date.now() + 15_000; Date.now() < deadline; await new Promise(r => setTimeout(r, 100))) {
+    const s = await (await get('/api/spec?id=DieHard.tla&model=DieHard_typeok')).json();
+    if (s.check?.status === 'done') { assert.equal(s.result.status, 'ok'); break; }
+  }
+  // The other model's result is its own.
+  const other = await (await get('/api/spec?id=DieHard.tla')).json();
+  assert.equal(other.model, 'DieHard');
+  const run = await (await post('/api/example?id=DieHard.tla&model=DieHard_typeok')).json();
+  assert.ok(['length', 'deadlock'].includes(run.ended), JSON.stringify(run).slice(0, 200));
+  assert.ok(run.trace.length >= 2);
+  assert.equal((await fetch(`${viewer.url}/api/example?id=DieHard.tla`, { method: 'POST' })).status, 403);
 });
 
 test('--help prints usage', async () => {

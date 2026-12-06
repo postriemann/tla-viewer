@@ -16,7 +16,7 @@ Run it in a project and it finds every `.tla` file under `./specs` (or the curre
 - **Overview:** the module comment, constants with the values the model gives them, and each variable with its comment, type (from the type invariant) and initial value. For variables that take a few string values, it shows which actions move them between values. It also lists each action in the next-state relation with what it needs (its conditions), what it changes and what it keeps.
 - **Properties:** each invariant and temporal property, with its definition and whether it held.
 - **Trace:** the counterexample, step by step, listing only what changed in each step.
-- **Source:** the spec and its model, with operators shown as symbols (∧, ∈, ≜) or ASCII. When there is a counterexample, it sits alongside: step through it with ← and → (Home and End jump to either end), and for each step the source highlights the action and notes, line by line, the values its parameters took, the conditions that held and what each update produced. In the last state, the broken invariant is marked too.
+- **Source:** the spec and its model, with operators shown as symbols (∧, ∈, ≜) or ASCII, and a run alongside to step through with ← and → (Home and End jump to either end). The run is the counterexample if there is one, and otherwise an example run that everystate makes up at random (press **Another run** for a different one). For each step, the source highlights the action and notes, line by line, the values its parameters took, the conditions that held and what each update produced. In a counterexample's last state, the broken invariant is marked too.
 
 ## Checking a spec
 
@@ -33,10 +33,14 @@ java -jar tla2tools.jar Spec.tla | tee Spec.out
 | File | Used for |
 | --- | --- |
 | `Spec.tla` | The module. Every `.tla` file under the directory is listed. |
-| `Spec.cfg` | The model to check: which formula is the spec, constant values, invariants and properties. |
-| `Spec.out` (or `.tlc.out`, `.tlc`, `.log`) | Saved output from TLC or everystate: the result, statistics and error trace. A check run from the page takes its place. |
+| `Spec.cfg`, and other `.cfg` files | Models to check: which formula is the spec, constant values, invariants and properties. See [Models](#models). |
+| `Spec.out` (or `.tlc.out`, `.tlc`, `.log`) | Saved output from TLC or everystate for `Spec.cfg` (`Spec_small.out` for `Spec_small.cfg`): the result, statistics and error trace. A check run from the page takes its place. |
 
 It skips `node_modules`, hidden directories, TLC's `states/` directory, Toolbox `*.toolbox` directories and the `*_TTrace_*.tla` files TLC writes after a violation.
+
+## Models
+
+A spec can have several models: TLC configs that set its constants and choose what to check. `Spec.cfg` is the spec's own. Another `.cfg` in the same folder belongs to it if it is named after it (`Spec_small.cfg`, `Spec-small.cfg`), or if no module has its name and this is the module that defines what it checks. When a spec has more than one, pick the model at the top of the page; the result, the check, the counterexample and the example run are each the model's own.
 
 ## Options
 

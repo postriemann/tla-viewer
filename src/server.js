@@ -2,12 +2,13 @@
 // request, so the page always shows what is on disk; a file watcher tells open pages to refresh.
 
 import http from 'node:http';
-import { existsSync, watch } from 'node:fs';
+import { watch } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { listSpecs, getSpec, findSpec, fingerprint } from './scan.js';
-import { runCheck, ENGINE } from './check.js';
+import { listSpecs, getSpec, findSpec, findModel, fingerprint, runKey } from './scan.js';
+import { runCheck, runExample, ENGINE, RUN_ENDS } from './check.js';
+import { parseTlcOutput } from './tlc.js';
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png' };
@@ -32,31 +33,31 @@ export function createServer({ root, dev = false }) {
   watchDir(root, /\.(tla|cfg|out|log|tlc)$/, 'data: change\n\n');
   if (dev) watchDir(PUBLIC, /\.(html|js|css)$/, 'event: reload\ndata: public\n\n');
 
-  // The latest check run for each spec, kept in memory while the viewer runs. A run is
+  // The latest check run for each spec and model, kept in memory while the viewer runs. A run is
   // { status: 'running' | 'done' | 'failed', startedAt, finishedAt, output, hash, error, previous, controller },
   // where `previous` is the last finished run, shown until this one finishes.
   const runs = new Map();
   const changed = () => broadcast('data: change\n\n');
 
-  async function startCheck(id) {
+  async function startCheck(id, modelName) {
     const file = await findSpec(root, id);
     if (!file) return [404, { error: 'No spec with that id' }];
-    if (!existsSync(file.slice(0, -'.tla'.length) + '.cfg')) {
-      return [409, { error: `Add ${path.basename(file, '.tla')}.cfg next to the spec to say what to check.` }];
-    }
-    const current = runs.get(id);
-    if (current?.status === 'running') return [409, { error: 'A check is already running for this spec.' }];
+    const model = await findModel(file, modelName);
+    if (!model) return [409, { error: `Add ${path.basename(file, '.tla')}.cfg next to the spec to say what to check.` }];
+    const key = runKey(id, model.name);
+    const current = runs.get(key);
+    if (current?.status === 'running') return [409, { error: 'A check is already running for this model.' }];
     const run = {
-      status: 'running', startedAt: Date.now(), hash: await fingerprint(file), controller: new AbortController(),
+      status: 'running', startedAt: Date.now(), hash: await fingerprint(file, model.cfgFile), controller: new AbortController(),
       previous: current?.status === 'done' ? current : current?.previous ?? null,
     };
-    runs.set(id, run);
+    runs.set(key, run);
     changed();
-    runCheck(file, { signal: run.controller.signal })
+    runCheck(file, { config: model.cfgFile, signal: run.controller.signal })
       .then(({ output }) => Object.assign(run, { status: 'done', output, finishedAt: Date.now(), previous: null }))
       .catch(err => {
         if (err.name !== 'AbortError') return Object.assign(run, { status: 'failed', error: err.message, finishedAt: Date.now() });
-        if (run.previous) runs.set(id, run.previous); else runs.delete(id);
+        if (run.previous) runs.set(key, run.previous); else runs.delete(key);
       })
       .finally(changed);
     return [202, { status: 'running' }];
@@ -66,23 +67,34 @@ export function createServer({ root, dev = false }) {
     const url = new URL(req.url, 'http://localhost');
     try {
       if (url.pathname === '/api/specs') return json(res, { root: path.basename(root), specs: await listSpecs(root, runs) });
+      const id = url.searchParams.get('id') || '';
+      const model = url.searchParams.get('model') || null;
       if (url.pathname === '/api/spec') {
-        const spec = await getSpec(root, url.searchParams.get('id') || '', runs);
+        const spec = await getSpec(root, id, runs, model);
         return spec ? json(res, { ...spec, checker: ENGINE }) : json(res, { error: 'No spec with that id' }, 404);
       }
-      if (url.pathname === '/api/check') {
-        if (req.method !== 'POST' && req.method !== 'DELETE') return json(res, { error: 'POST starts a check, DELETE cancels it' }, 405);
+      if (url.pathname === '/api/check' || url.pathname === '/api/example') {
+        if (req.method !== 'POST' && !(url.pathname === '/api/check' && req.method === 'DELETE')) {
+          return json(res, { error: 'Use POST (or DELETE to cancel a check)' }, 405);
+        }
         // Our page sends this header. A page on another site can't without a CORS preflight, which
         // this server never approves, so other sites can't start checks.
         if (req.headers['x-tla-viewer'] !== '1') return json(res, { error: 'Missing the X-TLA-Viewer header' }, 403);
-        const id = url.searchParams.get('id') || '';
+      }
+      if (url.pathname === '/api/example') {
+        const [status, body] = await example(root, id, model);
+        return json(res, body, status);
+      }
+      if (url.pathname === '/api/check') {
         if (req.method === 'DELETE') {
-          const run = runs.get(id);
+          const file = await findSpec(root, id);
+          const m = file && await findModel(file, model);
+          const run = m && runs.get(runKey(id, m.name));
           if (run?.status !== 'running') return json(res, { error: 'No check is running for this spec' }, 404);
           run.controller.abort();
           return json(res, { status: 'cancelling' }, 202);
         }
-        const [status, body] = await startCheck(id);
+        const [status, body] = await startCheck(id, model);
         return json(res, body, status);
       }
       if (url.pathname === '/api/events') {
@@ -102,6 +114,24 @@ export function createServer({ root, dev = false }) {
     for (const run of runs.values()) if (run.status === 'running') run.controller.abort();
   });
   return server;
+}
+
+// A random run of a spec under one of its models, to step through when there's no counterexample.
+async function example(root, id, modelName) {
+  const file = await findSpec(root, id);
+  if (!file) return [404, { error: 'No spec with that id' }];
+  const model = await findModel(file, modelName);
+  if (!model) return [409, { error: `Add ${path.basename(file, '.tla')}.cfg next to the spec to make an example run.` }];
+  try {
+    const { output, seed, length } = await runExample(file, { config: model.cfgFile });
+    const result = parseTlcOutput(output);
+    const err = result.error;
+    if (!result.trace.length) return [200, { error: err?.message ?? err?.detail ?? 'everystate did not produce a run.' }];
+    const ended = err?.name === RUN_ENDS ? 'length' : err?.kind === 'deadlock' ? 'deadlock' : 'error';
+    return [200, { trace: result.trace, ended, seed, length, message: ended === 'error' ? err?.message : null }];
+  } catch (err) {
+    return [200, { error: err.message }];
+  }
 }
 
 function json(res, body, status = 200) {
