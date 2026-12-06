@@ -81,8 +81,9 @@ function tla(text, { refs = true } = {}) {
 // Source with line numbers. Symbols keep the width of their ASCII form so alignment survives.
 // `module` says the text is a slice of the module starting at line `first`, so the place where a
 // name is declared can be told apart from the places that use it.
-// `run` highlights lines and `notes` (line -> HTML) annotates them, for the explorer.
-function codeBlock(text, first = 1, { symbols = true, anchors = false, mark = null, refs = true, module = true, run = null, notes = null } = {}) {
+// `run` highlights lines, `broken` marks them as where something fails, and `notes` (line -> HTML)
+// annotates them; the source view uses them to show a step of the counterexample.
+function codeBlock(text, first = 1, { symbols = true, anchors = false, mark = null, refs = true, module = true, run = null, broken = null, notes = null } = {}) {
   const lines = [''];
   for (const t of lex(text)) {
     const declared = module && t.k === 'id' && names.get(t.t)?.line === first + t.line - 1;
@@ -93,7 +94,7 @@ function codeBlock(text, first = 1, { symbols = true, anchors = false, mark = nu
   }
   return `<div class="code">${lines.map((l, i) => {
     const n = first + i;
-    const cls = `${n === mark ? ' mark' : ''}${run?.has(n) ? ' run' : ''}`;
+    const cls = `${n === mark ? ' mark' : ''}${run?.has(n) ? ' run' : ''}${broken?.has(n) ? ' broken' : ''}`;
     const note = notes?.get(n);
     return `<div class="ln${cls}"${anchors ? ` id="L${n}"` : ''}><span class="no">${n}</span><code>${l}</code>${note ? `<span class="ann">${note}</span>` : ''}</div>`;
   }).join('')}</div>`;
@@ -350,7 +351,7 @@ function viewTrace(spec) {
   <div class="head">
     <h1>${r ? headline(r) : 'Trace'}</h1>
     <p class="intro">The behavior the check found, one step at a time. Each step lists only what changed.</p>
-    ${spec.files.cfg ? `<p><a class="btn" href="${specHref(spec.id, 'explore', 'trace')}">Step through it with the source →</a></p>` : ''}
+    <p><a class="btn" href="${specHref(spec.id, 'source')}">Step through it with the source →</a></p>
   </div>
   <ol class="steps">
     ${spec.trace.map((st, i) => {
@@ -376,13 +377,25 @@ function viewTrace(spec) {
   </ol>`;
 }
 
+// The source, with the counterexample alongside when there is one: ← and → step through it, and the
+// source shows what each step did. Everything needed is in the trace, so stepping is instant.
+const stepper = { specId: null, at: 0 };
+const traceStates = spec => spec.trace.filter(s => s.kind === 'state');
+
 function viewSource(spec, line, file) {
   const symbols = prefs.symbols;
   const showCfg = file === 'cfg' && spec.cfgSource != null;
+  const steps = showCfg ? [] : traceStates(spec);
+  if (stepper.specId !== spec.id) Object.assign(stepper, { specId: spec.id, at: 0 });
+  stepper.at = Math.min(stepper.at, Math.max(0, steps.length - 1));
+  const focus = steps.length ? annotateStep(spec, steps, stepper.at) : {};
+  const code = codeBlock(showCfg ? spec.cfgSource : spec.source, 1, {
+    symbols, anchors: true, mark: showCfg ? null : line, module: !showCfg, run: focus.run, broken: focus.broken, notes: focus.notes,
+  });
   return `
   <div class="head">
     <h1>Source</h1>
-    <p class="intro"><code>${esc(showCfg ? spec.files.cfg : spec.files.tla)}</code></p>
+    <p class="intro"><code>${esc(showCfg ? spec.files.cfg : spec.files.tla)}</code>${steps.length ? ' alongside the counterexample. Step through it with ← and →.' : ''}</p>
   </div>
   <div class="toolbar">
     ${spec.cfgSource != null ? `<div class="toggle" role="group" aria-label="File">
@@ -392,212 +405,82 @@ function viewSource(spec, line, file) {
       <button data-symbols="1" aria-pressed="${symbols}">Symbols</button><button data-symbols="0" aria-pressed="${!symbols}">ASCII</button>
     </div>
   </div>
-  ${codeBlock(showCfg ? spec.cfgSource : spec.source, 1, { symbols, anchors: true, mark: showCfg ? null : line, module: !showCfg })}`;
+  ${steps.length ? `<div class="stepper">
+    <section class="ex-source" id="ex-source" data-focus="${focus.first ?? ''}">${code}</section>
+    <aside class="ex-side" id="ex-side" aria-live="polite">${stepperPanel(spec, steps)}</aside>
+  </div>` : code}`;
 }
 
-/* ---------- explore: step through a run, with the source alongside ---------- */
-
-// The run is kept per spec while the page is open: `path` is its states, [{ action, label, state }],
-// where `state` is everystate's JSON form (sent back to the server to replay the run), and `at` is the
-// state being looked at. ← and → move `at`; choosing a different next step replaces what follows it.
-const ex = {
-  spec: null, path: [], at: 0,
-  run: null,     // the server's answer for the whole path: states in TLA+ text, the first broken invariant
-  options: null, // what can happen after state `at`: { at, next, more }
-  starts: null,  // starting states to choose from, when there are several
-  preview: null, error: null, busy: 0,
-};
-
-function viewExplore(spec) {
+function stepperPanel(spec, steps) {
+  const at = stepper.at;
+  const step = steps[at];
+  const label = s => s.action?.name ? `${s.action.name}${s.action.args ? `(${s.action.args})` : ''}` : 'Initial state';
+  const err = spec.result?.error;
+  const broken = err?.name && (err.kind === 'invariant' || err.kind === 'action') ? steps.length : null;
+  const banner = broken
+    ? at + 1 === broken ? `<code>${esc(err.name)}</code> is false in this state.`
+      : `<code>${esc(err.name)}</code> breaks at state ${broken}, further along this run.`
+    : err?.kind === 'deadlock' ? (at === steps.length - 1 ? 'No action can happen in this state: the system is stuck.' : `The system gets stuck at state ${steps.length}.`)
+    : spec.result ? esc(spec.result.headline) : '';
+  const loop = spec.trace.find(s => s.kind === 'loop');
   return `
-  <div class="head">
-    <h1>Explore</h1>
-    <p class="intro">Choose what happens next, or load a run and move along it with ← and →. The source shows what each step does, line by line.</p>
-  </div>
-  <div class="explore">
-    <section class="ex-source" aria-label="Source"><div id="ex-source">${codeBlock(spec.source, 1, { symbols: prefs.symbols })}</div></section>
-    <aside class="ex-side" id="ex-side" aria-live="polite"><p class="muted">Loading…</p></aside>
-  </div>`;
-}
-
-async function exploreRequest(body) {
-  const res = await fetch(`/api/explore?id=${encodeURIComponent(ex.spec.id)}`, {
-    method: 'POST', headers: { 'X-TLA-Viewer': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-  });
-  return res.json();
-}
-
-// Loads the spec's explorer: from its trace when asked (`#/spec/…/explore/trace`), otherwise the
-// run already in progress, or a fresh start.
-function loadExplore(spec, from) {
-  const fresh = ex.spec?.id !== spec.id;
-  ex.spec = spec;
-  if (from === 'trace') {
-    history.replaceState(null, '', specHref(spec.id, 'explore'));
-    return loadTrace();
-  }
-  if (fresh || !ex.path.length) return restart();
-  setPath(ex.path, ex.at);
-}
-
-async function track(work) {
-  ex.busy++;
-  paintExplore();
-  try {
-    await work();
-  } catch (err) {
-    ex.error = err.message;
-  } finally {
-    ex.busy--;
-    paintExplore();
-  }
-}
-
-function restart() {
-  Object.assign(ex, { path: [], at: 0, run: null, options: null, starts: null, error: null });
-  return track(async () => {
-    const r = await exploreRequest({ path: [] });
-    if (r.error) { ex.error = r.error; return; }
-    // With only one possible starting state, start there.
-    if (r.next.length === 1 && !r.more) return setPath([pick(r.next[0])], 0);
-    ex.starts = r;
-  });
-}
-
-function loadTrace() {
-  Object.assign(ex, { starts: null, error: null });
-  return track(async () => {
-    const r = await exploreRequest({ fromTrace: true });
-    if (r.error) { ex.error = r.error; return; }
-    Object.assign(ex, { path: r.path, at: 0, run: r, options: null });
-    await loadOptions(0);
-  });
-}
-
-// Replaces the run and looks at state `at` of it.
-function setPath(path, at = path.length - 1) {
-  Object.assign(ex, { path, at, starts: null, error: null, preview: null });
-  return track(async () => {
-    const r = await exploreRequest({ path });
-    if (ex.path !== path) return;
-    if (r.error) {
-      ex.error = r.error;
-      if (r.stale) Object.assign(ex, { path: [], at: 0, run: null, options: null });
-      return;
-    }
-    ex.run = r;
-    if (at === path.length - 1) ex.options = { at, next: r.next, more: r.more };
-    else await loadOptions(at);
-  });
-}
-
-// What can happen after state `at`. The answer for the end of the run comes with the run itself.
-async function loadOptions(at) {
-  if (ex.run && at === ex.path.length - 1) { ex.options = { at, next: ex.run.next, more: ex.run.more }; return; }
-  const r = await exploreRequest({ path: ex.path.slice(0, at + 1) });
-  if (ex.at === at && !r.error) ex.options = { at, next: r.next, more: r.more };
-}
-
-function moveTo(at) {
-  if (!ex.run || at < 0 || at >= ex.path.length || at === ex.at) return;
-  Object.assign(ex, { at, preview: null });
-  paintExplore();
-  track(() => loadOptions(at));
-}
-
-// Taking a step that is already next in the run just moves along it; any other step replaces what followed.
-function take(option) {
-  const ahead = ex.path[ex.at + 1];
-  if (ahead && ahead.label === option.label && JSON.stringify(ahead.state) === JSON.stringify(option.state)) return moveTo(ex.at + 1);
-  return setPath([...ex.path.slice(0, ex.at + 1), pick(option)]);
-}
-
-const pick = n => ({ action: n.action, label: n.label, state: n.state });
-
-function paintExplore() {
-  const $side = document.getElementById('ex-side');
-  if (!$side) return;
-  paintSource({ scrollToFocus: true });
-  const steps = ex.run?.steps ?? [];
-  const current = steps[ex.at];
-  const options = ex.options?.at === ex.at ? ex.options : null;
-  const next = ex.starts ? ex.starts.next : options?.next ?? [];
-  const ahead = ex.path[ex.at + 1];
-  const isAhead = n => ahead && ahead.label === n.label && JSON.stringify(ahead.state) === JSON.stringify(n.state);
-  const possible = new Set(next.map(n => n.action));
-  const impossible = ex.starts || !options ? [] : ex.spec.actions.filter(a => a.name && !possible.has(a.name));
-  const stepLabel = s => esc(s?.label ?? s?.action ?? 'Initial state');
-  const changeHTML = c => c.added
-    ? `<code>${esc(c.path)}</code> ${c.added.map(x => `gains ${tla(x, { refs: false })}`).join(', ')}${c.removed.length ? ` loses ${c.removed.map(x => tla(x, { refs: false })).join(', ')}` : ''}`
-    : `<code>${esc(c.path)}</code> → ${tla(c.to, { refs: false })}`;
-  const v = ex.run?.violation;
-  const violation = v && current ? (
-    ex.at + 1 === v.step ? `<code>${esc(v.name)}</code> is false in this state.`
-      : ex.at + 1 > v.step ? `<code>${esc(v.name)}</code> broke at state ${v.step}.`
-      : `<code>${esc(v.name)}</code> breaks at state ${v.step}, further along this run.`) : '';
-
-  $side.innerHTML = `
-    <div class="ex-tools">
-      <button class="btn secondary" data-ex="restart" ${ex.path.length ? '' : 'disabled'}>Start again</button>
-      ${ex.spec.trace.length ? '<button class="btn secondary" data-ex="trace">Load the counterexample</button>' : ''}
-      <button class="btn secondary" data-ex="random" ${next.length && !ex.starts ? '' : 'disabled'}>Random step</button>
-      ${ex.busy ? '<span class="status running">Working</span>' : ''}
+    ${banner ? `<p class="ex-violation">${banner}</p>` : ''}
+    <div class="ex-nav">
+      <button class="btn secondary" data-step-to="${at - 1}" aria-label="Previous state" ${at > 0 ? '' : 'disabled'}>←</button>
+      <span>State <b>${at + 1}</b> of ${steps.length}</span>
+      <button class="btn secondary" data-step-to="${at + 1}" aria-label="Next state" ${at < steps.length - 1 ? '' : 'disabled'}>→</button>
     </div>
-    ${ex.error ? `<p class="notice">${esc(ex.error)}</p>` : ''}
-    ${current ? `
+    <ol class="ex-path">${steps.map((s, i) => `<li><button data-step-to="${i}" class="${i > at ? 'ahead' : ''}${i + 1 === broken ? ' broken' : ''}" ${i === at ? 'aria-current="step"' : ''}><span class="n">${i + 1}</span>${esc(label(s))}</button></li>`).join('')}</ol>
+    ${loop ? `<p class="muted">After state ${steps.length}, the behavior goes back to state ${loop.loopTo} and repeats.</p>` : ''}
     <section>
-      <div class="ex-nav">
-        <button class="btn secondary" data-ex="prev" aria-label="Previous state" ${ex.at > 0 ? '' : 'disabled'}>←</button>
-        <span>State <b>${ex.at + 1}</b> of ${steps.length}</span>
-        <button class="btn secondary" data-ex="next" aria-label="Next state" ${ex.at < steps.length - 1 ? '' : 'disabled'}>→</button>
-        <span class="muted">Use the arrow keys to move along the run</span>
-      </div>
-      <ol class="ex-path">${steps.map((s, i) => `<li><button data-ex-to="${i}" class="${i > ex.at ? 'ahead' : ''}${v && i + 1 === v.step ? ' broken' : ''}" ${i === ex.at ? 'aria-current="step"' : ''}><span class="n">${i + 1}</span>${stepLabel(ex.path[i] ?? s)}</button></li>`).join('')}</ol>
-    </section>
-    ${violation ? `<p class="ex-violation">${violation}</p>` : ''}
-    <section>
-      <h3 class="group">State ${ex.at + 1}${ex.at ? `, after <code>${stepLabel(ex.path[ex.at])}</code>` : ''}</h3>
-      <dl class="state">${Object.entries(current.vars).map(([k, val]) => `<dt${current.changes.some(c => c.path.split(/[[.]/)[0] === k) ? ' class="changed"' : ''}>${esc(k)}</dt><dd>${tla(val)}</dd>`).join('')}</dl>
-    </section>` : ''}
-    <section>
-      <h3 class="group">${ex.starts ? 'Choose a starting state' : 'What can happen next'}</h3>
-      ${next.length ? `<ol class="ex-next">${next.map((n, i) => `<li><button data-ex-take="${i}"${isAhead(n) ? ' class="in-run"' : ''}>
-        <span class="id">${i < 9 ? `<kbd>${i + 1}</kbd>` : ''}${esc(n.label ?? 'Initial state')}${isAhead(n) ? '<span class="tag">next in this run</span>' : ''}</span>
-        <span class="ex-changes">${n.changes.length ? n.changes.map(changeHTML).join('<br>') : 'Nothing changes.'}</span>
-      </button></li>`).join('')}</ol>`
-      : options || ex.starts ? '<p class="muted">No action can happen from here. The system is stuck (a deadlock).</p>' : '<p class="muted">Working out what can happen…</p>'}
-      ${(ex.starts ?? options)?.more ? `<p class="muted">${ex.starts ? 'There may be more starting states; everystate lists the closest ones.' : `And ${options.more} more.`}</p>` : ''}
-    </section>
-    ${impossible.length ? `<details class="ex-off"><summary>Not possible from here (${impossible.length})</summary>
-      <ul>${impossible.map(a => `<li><button data-ex-off="${esc(a.name)}">${esc(a.name)}</button></li>`).join('')}</ul></details>` : ''}`;
+      <h3 class="group">State ${at + 1}${at ? `, after <code>${esc(label(step))}</code>` : ''}</h3>
+      <dl class="state">${Object.entries(step.vars).map(([k, v]) => `<dt${step.changes.some(c => c.path.split(/[[.]/)[0] === k) ? ' class="changed"' : ''}>${esc(k)}</dt><dd>${tla(v)}</dd>`).join('')}</dl>
+    </section>`;
 }
 
-// Highlights an action's definition and notes what each of its lines does in this step: the values
-// its parameters took, the conditions that held, and what each update produced.
-function annotate(spec, step, previewing) {
-  const action = step && spec.actions.find(a => a.name === (step.action ?? step.name));
-  if (!action) return { run: null, notes: null, first: null };
-  const def = spec.definitions.find(d => d.name === action.name);
-  const run = new Set();
-  for (let l = def.line; l <= def.endLine; l++) run.add(l);
-  const notes = new Map();
+// What to highlight in the source for state `at`: the action that led to it, with notes on its lines
+// (the values its parameters took, the conditions that held, what each update produced), or the
+// initial predicate for the first state; and, where an invariant breaks, its definition.
+function annotateStep(spec, steps, at) {
+  const step = steps[at];
+  const run = new Set(), broken = new Set(), notes = new Map();
   const add = (line, html) => line && notes.set(line, notes.has(line) ? `${notes.get(line)} · ${html}` : html);
-  if (step.disabled) {
-    for (const g of action.guards) add(g.line, '<span class="ann-need">needs this to hold</span>');
-    return { run, notes, first: def.line };
+  const lines = (from, to, set) => { for (let l = from; l <= to; l++) set.add(l); };
+  const def = name => spec.definitions.find(d => d.name === name);
+  let first = null;
+  if (!step.action?.name) {
+    const init = def(spec.spec.init);
+    if (init) { lines(init.line, init.endLine, run); add(init.line, 'the starting state'); first = init.line; }
+  } else {
+    const action = spec.actions.find(a => a.name === step.action.name);
+    const d = def(step.action.name);
+    if (action && d) {
+      lines(d.line, d.endLine, run);
+      first = d.line;
+      const args = splitArgs(step.action.args ?? '');
+      const params = splitArgs(action.params);
+      if (params.length && params.length === args.length) add(d.line, params.map((p, i) => tla(`${p} = ${args[i]}`, { refs: false })).join(', '));
+      for (const g of action.guards) add(g.line, '<span class="ann-ok">✓ held</span>');
+      for (const e of action.effects) {
+        const changes = step.changes.filter(c => e.writes.includes(c.path.split(/[[.]/)[0]));
+        add(e.line, changes.length ? changes.map(c => c.added
+          ? `${esc(c.path)} gains ${c.added.map(x => tla(x, { refs: false })).join(', ')}`
+          : `${esc(c.path)} → ${tla(c.to, { refs: false })}`).join(' · ') : 'no change');
+      }
+      for (const l of action.keepLines) add(l, 'unchanged');
+    } else if (step.action.line && (!step.action.module || step.action.module === spec.module)) {
+      // An action the reader didn't break down: highlight the lines TLC names.
+      lines(step.action.line, step.action.endLine ?? step.action.line, run);
+      first = step.action.line;
+    }
   }
-  const args = splitArgs(/\((.*)\)$/s.exec(step.label ?? '')?.[1] ?? '');
-  const params = splitArgs(action.params);
-  if (params.length && params.length === args.length) add(def.line, params.map((p, i) => tla(`${p} = ${args[i]}`, { refs: false })).join(', '));
-  for (const g of action.guards) add(g.line, `<span class="ann-ok">✓ ${previewing ? 'holds' : 'held'}</span>`);
-  for (const e of action.effects) {
-    const changes = step.changes.filter(c => e.writes.includes(c.path.split(/[[.]/)[0]));
-    add(e.line, changes.length ? changes.map(c => c.added
-      ? `${esc(c.path)} gains ${c.added.map(x => tla(x, { refs: false })).join(', ')}`
-      : `${esc(c.path)} → ${tla(c.to, { refs: false })}`).join(' · ') : 'no change');
+  const err = spec.result?.error;
+  const invariant = err?.name && at === steps.length - 1 ? def(err.name) : null;
+  if (invariant) {
+    lines(invariant.line, invariant.endLine, broken);
+    add(invariant.line, '<span class="ann-bad">✗ false in this state</span>');
   }
-  for (const l of action.keepLines) add(l, 'unchanged');
-  return { run, notes, first: def.line };
+  return { run, broken, notes, first };
 }
 
 function splitArgs(text) {
@@ -612,70 +495,32 @@ function splitArgs(text) {
   return out;
 }
 
-function handleExploreClick(e) {
-  const t = e.target;
-  const option = t.closest('[data-ex-take]');
-  if (option) {
-    const n = Number(option.dataset.exTake);
-    if (ex.starts) setPath([pick(ex.starts.next[n])], 0); else take(ex.options.next[n]);
-    return true;
+function stepTo(at) {
+  const steps = lastSpec ? traceStates(lastSpec) : [];
+  if (!steps.length || at < 0 || at >= steps.length || at === stepper.at) return;
+  stepper.at = at;
+  paintSource();
+}
+
+// Re-renders the source view from the spec already loaded, keeping the page where it is, and brings
+// the step's lines into view if they aren't.
+function paintSource() {
+  const scroll = window.scrollY;
+  $main.innerHTML = viewSource(lastSpec, null, state.file);
+  window.scrollTo(0, scroll);
+  const first = Number(document.getElementById('ex-source')?.dataset.focus);
+  const line = first && document.getElementById(`L${first}`);
+  if (line) {
+    const r = line.getBoundingClientRect();
+    if (r.top < 120 || r.bottom > innerHeight - 40) line.scrollIntoView({ block: 'center' });
   }
-  const to = t.closest('[data-ex-to]');
-  if (to) { moveTo(Number(to.dataset.exTo)); return true; }
-  const tool = t.closest('[data-ex]')?.dataset.ex;
-  if (!tool) return false;
-  if (tool === 'prev') moveTo(ex.at - 1);
-  if (tool === 'next') moveTo(ex.at + 1);
-  if (tool === 'restart') restart();
-  if (tool === 'trace') loadTrace();
-  if (tool === 'random') {
-    const next = ex.options?.next ?? [];
-    if (next.length) setPath([...ex.path.slice(0, ex.at + 1), pick(next[Math.floor(Math.random() * next.length)])]);
-  }
-  return true;
 }
 
-// Previewing: hovering or focusing a possible step shows what it would do in the source. The preview
-// stays while the pointer moves over to the source, and ends on hovering anything else in the panel.
-function previewFrom(target) {
-  const button = target.closest?.('[data-ex-take], [data-ex-off]');
-  const list = ex.starts ? ex.starts.next : ex.options?.next;
-  const preview = button?.dataset.exTake != null ? list?.[Number(button.dataset.exTake)]
-    : button ? { name: button.dataset.exOff, disabled: true } : null;
-  if (preview === ex.preview || (preview?.disabled && preview.name === ex.preview?.name)) return;
-  ex.preview = preview;
-  document.querySelectorAll('#ex-side .previewing').forEach(b => b.classList.remove('previewing'));
-  button?.classList.add('previewing');
-  paintSource({ scrollToFocus: !!preview });
-}
-
-// The source with the action in focus (a previewed step, or else the step into the state being
-// looked at) highlighted and annotated.
-function paintSource({ scrollToFocus = false } = {}) {
-  const $source = document.getElementById('ex-source');
-  if (!$source) return;
-  const scroll = $source.querySelector('.code')?.scrollTop ?? 0;
-  const state = ex.run?.steps[ex.at];
-  const current = state && { ...state, label: ex.path[ex.at]?.label ?? state.label };
-  const focus = ex.preview ?? (current?.label || current?.action ? current : null);
-  const { run, notes, first } = annotate(ex.spec, focus, !!ex.preview);
-  $source.innerHTML = codeBlock(ex.spec.source, 1, { symbols: prefs.symbols, run, notes });
-  const box = $source.querySelector('.code');
-  const line = first && $source.querySelectorAll('.ln')[first - 1];
-  if (box) box.scrollTop = scrollToFocus && line ? Math.max(0, line.offsetTop - box.clientHeight / 3) : scroll;
-}
-
-document.addEventListener('mouseover', e => { if (document.getElementById('ex-side')?.contains(e.target)) previewFrom(e.target); });
-document.addEventListener('focusin', e => { if (document.getElementById('ex-side')?.contains(e.target)) previewFrom(e.target); });
 document.addEventListener('keydown', e => {
   if (!document.getElementById('ex-side') || e.metaKey || e.ctrlKey || e.altKey || /input|textarea|select/i.test(e.target.tagName)) return;
-  const moves = { ArrowLeft: ex.at - 1, ArrowRight: ex.at + 1, Home: 0, End: ex.path.length - 1 };
-  if (e.key in moves) { e.preventDefault(); moveTo(moves[e.key]); return; }
-  const n = Number(e.key);
-  const list = ex.starts ? ex.starts.next : ex.options?.at === ex.at ? ex.options.next : null;
-  if (n >= 1 && n <= 9 && list?.[n - 1] && !ex.busy) {
-    if (ex.starts) setPath([pick(list[n - 1])], 0); else take(list[n - 1]);
-  }
+  const steps = traceStates(lastSpec);
+  const moves = { ArrowLeft: stepper.at - 1, ArrowRight: stepper.at + 1, Home: 0, End: steps.length - 1 };
+  if (e.key in moves) { e.preventDefault(); stepTo(moves[e.key]); }
 });
 
 /* ---------- shell ---------- */
@@ -687,7 +532,6 @@ function setChrome(crumb, spec, tab) {
     ['overview', 'Overview'],
     ['properties', 'Properties', spec.properties.length],
     ...(spec.trace.length ? [['trace', 'Trace', spec.trace.length]] : []),
-    ...(spec.files.cfg ? [['explore', 'Explore']] : []),
     ['source', 'Source'],
   ];
   $tabs.innerHTML = tabs.map(([id, label, n]) =>
@@ -695,6 +539,7 @@ function setChrome(crumb, spec, tab) {
 }
 
 const state = { file: 'tla', checkError: null };
+let lastSpec = null;
 
 async function check(id, method) {
   state.checkError = null;
@@ -708,11 +553,10 @@ setInterval(() => {
 }, 1000);
 
 function parseRoute() {
-  // #/spec/<id>/<tab>, then a line number for the source (…/source/57) or what to explore (…/explore/trace).
-  const m = /^#\/spec\/([^/]+)(?:\/(\w+))?(?:\/(\w+))?$/.exec(location.hash);
+  // #/spec/<id>/<tab>, and for the source a line to show: #/spec/<id>/source/57.
+  const m = /^#\/spec\/([^/]+)(?:\/(\w+))?(?:\/(\d+))?$/.exec(location.hash);
   if (!m) return { page: 'list' };
-  const line = /^\d+$/.test(m[3] ?? '') ? Number(m[3]) : null;
-  return { page: 'spec', id: decodeURIComponent(m[1]), tab: m[2] || 'overview', line, sub: line ? null : m[3] ?? null };
+  return { page: 'spec', id: decodeURIComponent(m[1]), tab: m[2] || 'overview', line: m[3] ? Number(m[3]) : null };
 }
 
 async function render({ keepScroll = false } = {}) {
@@ -729,13 +573,13 @@ async function render({ keepScroll = false } = {}) {
       const spec = await api(`/api/spec?id=${encodeURIComponent(route.id)}`);
       names = nameIndex(spec);
       card.specId = spec.id;
-      const tab = (route.tab === 'trace' && !spec.trace.length) || (route.tab === 'explore' && !spec.files.cfg) ? 'overview' : route.tab;
+      const tab = route.tab === 'trace' && !spec.trace.length ? 'overview' : route.tab;
       document.title = `${spec.module} · TLA Viewer`;
       setChrome(spec.id, spec, tab);
-      const views = { overview: viewOverview, properties: viewProperties, trace: viewTrace, explore: viewExplore, source: s => viewSource(s, route.line, state.file) };
-      $main.classList.toggle('wide', tab === 'explore');
+      const views = { overview: viewOverview, properties: viewProperties, trace: viewTrace, source: s => viewSource(s, route.line, state.file) };
+      lastSpec = spec;
+      $main.classList.toggle('wide', tab === 'source' && traceStates(spec).length > 0);
       $main.innerHTML = (views[tab] || viewOverview)(spec);
-      if (tab === 'explore') loadExplore(spec, route.sub);
       if (tab === 'source' && route.line && !keepScroll) {
         document.getElementById(`L${route.line}`)?.scrollIntoView({ block: 'center' });
         return;
@@ -752,7 +596,8 @@ document.addEventListener('click', e => {
   const ref = e.target.closest('.t-ref');
   if (ref) { showCard(ref); return; }
   if (!e.target.closest('#card')) hideCard();
-  if (handleExploreClick(e)) return;
+  const to = e.target.closest('[data-step-to]');
+  if (to) { stepTo(Number(to.dataset.stepTo)); return; }
   const run = e.target.closest('[data-check]');
   if (run) { run.disabled = true; check(run.dataset.check, 'POST'); return; }
   const cancel = e.target.closest('[data-cancel]');

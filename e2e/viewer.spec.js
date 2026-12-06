@@ -93,77 +93,49 @@ test('runs a check from the page', async ({ page }) => {
   await expect(page.locator('.prop', { hasText: 'NotSolved' })).toContainText('TLC finds a solution');
 });
 
-test('steps through a spec with the source alongside', async ({ page }) => {
-  await open(page, '#/spec/TwoPhase.tla/overview');
-  await page.getByRole('link', { name: 'Explore' }).click();
-  const next = page.locator('.ex-next button');
-  const current = page.locator('.ex-path button[aria-current]');
-  // There is one starting state, so it starts there.
-  await expect(current).toHaveText('1Initial state');
-  await expect(next).toHaveCount(7);
-
-  // Hovering a possible step previews what it does, line by line.
-  await next.filter({ hasText: 'RMPrepare(r1)' }).hover();
-  const source = page.locator('#ex-source');
-  await expect(source.locator('.ln.run')).toHaveCount(5);
-  await expect(source.locator('.ln.run').nth(0)).toContainText('rm = r1');
-  await expect(source.locator('.ln.run').nth(1)).toContainText('✓ holds');
-  await expect(source.locator('.ln.run').nth(2)).toContainText('rmState[r1] → "prepared"');
-  await expect(source.locator('.ln.run').nth(3)).toContainText('msgs gains [type ↦ "Prepared", rm ↦ r1]');
-  await expect(source.locator('.ln.run').nth(4)).toContainText('unchanged');
-
-  // Take the steps of the counterexample: clicking, and pressing a step's number.
-  for (const label of ['RMPrepare(r1)', 'TMRcvPrepared(r1)', 'RMChooseToAbort(r1)', 'RMPrepare(r2)', 'TMRcvPrepared(r2)', 'RMPrepare(r3)', 'TMRcvPrepared(r3)', 'TMCommit']) {
-    await next.filter({ hasText: label }).first().click();
-    await expect(current).toContainText(label);
-  }
-  const key = await next.filter({ hasText: 'RMRcvCommitMsg(r2)' }).locator('kbd').textContent();
-  await page.keyboard.press(key);
-  await expect(current).toHaveText('10RMRcvCommitMsg(r2)');
-  await expect(page.locator('.ex-violation')).toHaveText('TCConsistent is false in this state.');
-  await expect(source.locator('.ln.run', { hasText: "rmState′ = [rmState EXCEPT ![rm] = \"committed\"]" })).toContainText('rmState[r2] → "committed"');
-
-  // Moving back along the run keeps the steps ahead.
-  await page.keyboard.press('ArrowLeft');
-  await expect(current).toHaveText('9TMCommit');
-  await expect(page.locator('.ex-violation')).toHaveText('TCConsistent breaks at state 10, further along this run.');
-  await page.locator('.ex-path button', { hasText: 'RMPrepare(r1)' }).click();
-  await expect(current).toHaveText('2RMPrepare(r1)');
-  await expect(page.locator('.ex-path button')).toHaveCount(10);
-  await expect(next.filter({ hasText: 'next in this run' })).toHaveText(/TMRcvPrepared\(r1\)/);
-
-  // Choosing a different step from there replaces the rest of the run.
-  await next.filter({ hasText: 'TMAbort' }).click();
-  await expect(current).toHaveText('3TMAbort');
-  await expect(page.locator('.ex-path button')).toHaveCount(3);
-  await expect(page.locator('.ex-violation')).toHaveCount(0);
-});
-
-test('steps through the counterexample with the arrow keys', async ({ page }) => {
+test('steps through the counterexample alongside the source', async ({ page }) => {
   await open(page, '#/spec/TwoPhase.tla/trace');
   await page.getByRole('link', { name: 'Step through it with the source →' }).click();
-  await expect(page).toHaveURL(/#\/spec\/TwoPhase\.tla\/explore$/);
+  await expect(page).toHaveURL(/#\/spec\/TwoPhase\.tla\/source$/);
   const nav = page.locator('.ex-nav');
+  const run = page.locator('#ex-source .ln.run');
   await expect(nav).toContainText('State 1 of 10');
   await expect(page.locator('.ex-violation')).toHaveText('TCConsistent breaks at state 10, further along this run.');
+  // The first state comes from the initial predicate.
+  await expect(run.first()).toContainText('TPInit ≜');
+  await expect(run.first()).toContainText('the starting state');
 
   for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowRight');
   await expect(nav).toContainText('State 4 of 10');
   await expect(page.locator('.ex-side h3', { hasText: 'State 4' })).toHaveText('State 4, after RMChooseToAbort(r1)');
-  const run = page.locator('#ex-source .ln.run');
-  await expect(run.first()).toContainText('rm = r1');
+  await expect(run).toHaveCount(4);
+  await expect(run.nth(0)).toContainText('rm = r1');
+  await expect(run.nth(1)).toContainText('✓ held');
   await expect(run.nth(2)).toContainText('rmState[r1] → "aborted"');
+  await expect(run.nth(3)).toContainText('unchanged');
+  // Stepping happens in the page: nothing is fetched and nothing says it is working.
+  await expect(page.locator('.ex-side .status.running')).toHaveCount(0);
 
   await page.keyboard.press('End');
   await expect(nav).toContainText('State 10 of 10');
   await expect(page.locator('.ex-violation')).toHaveText('TCConsistent is false in this state.');
-  await page.keyboard.press('ArrowLeft');
+  await expect(run.filter({ hasText: 'RMRcvCommitMsg(rm) ≜' })).toContainText('rm = r2');
+  const broken = page.locator('#ex-source .ln.broken');
+  await expect(broken.first()).toContainText('TCConsistent ≜');
+  await expect(broken.first()).toContainText('✗ false in this state');
+
+  await page.getByRole('button', { name: 'Previous state' }).click();
   await expect(nav).toContainText('State 9 of 10');
-  await page.getByRole('button', { name: 'Next state' }).click();
-  await expect(nav).toContainText('State 10 of 10');
+  await expect(broken).toHaveCount(0);
+  await page.locator('.ex-path button', { hasText: 'RMPrepare(r2)' }).click();
+  await expect(nav).toContainText('State 5 of 10');
   await page.keyboard.press('Home');
   await expect(nav).toContainText('State 1 of 10');
   await expect(page.getByRole('button', { name: 'Previous state' })).toBeDisabled();
+
+  // The model file is shown on its own.
+  await page.getByRole('button', { name: 'TwoPhase.cfg' }).click();
+  await expect(page.locator('.ex-side')).toHaveCount(0);
 });
 
 test('hovering a name shows what it is and where it is defined', async ({ page }) => {
