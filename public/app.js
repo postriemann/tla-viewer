@@ -1,0 +1,541 @@
+import { lex, SYMBOLS } from './lexer.js';
+
+const $main = document.getElementById('main');
+const $tabs = document.getElementById('tabs');
+const $crumb = document.getElementById('crumb');
+
+const prefs = {
+  get symbols() { try { return localStorage.getItem('tla-viewer:symbols') !== '0'; } catch { return true; } },
+  set symbols(on) { try { localStorage.setItem('tla-viewer:symbols', on ? '1' : '0'); } catch { /* storage unavailable */ } },
+};
+
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const plural = (n, word, many = word + 's') => `${n} ${n === 1 ? word : many}`;
+const fmt = n => (n == null ? '?' : n.toLocaleString('en-US'));
+const paragraphs = text => text ? text.split('\n\n').map(p => `<p>${esc(p)}</p>`).join('') : '';
+const specHref = (id, tab = 'overview', line) => `#/spec/${encodeURIComponent(id)}/${tab}${line ? `/${line}` : ''}`;
+
+const STATUS = { holds: 'Holds', held: 'Held until TLC stopped', violated: 'Violated', unchecked: 'Not checked' };
+const STATUS_SHORT = { holds: 'holds', held: 'held until TLC stopped', violated: 'violated', unchecked: 'not checked' };
+const RESULT = { ok: 'No errors', error: 'Error found', unknown: 'Incomplete run' };
+const headline = r => r.error?.name ? `<code>${esc(r.error.name)}</code> is violated.` : esc(r.headline);
+
+/* ---------- TLA+ rendering ---------- */
+
+// Everything the open spec defines, by name: constants, variables and definitions.
+let names = new Map();
+
+function nameIndex(spec) {
+  const lines = spec.source.split('\n');
+  const index = new Map();
+  for (const c of spec.constants) index.set(c.name, { kind: 'constant', ...c });
+  for (const v of spec.variables) index.set(v.name, { kind: 'variable', ...v });
+  for (const d of spec.definitions) {
+    index.set(d.name, {
+      kind: d.role, name: d.name, params: d.params, line: d.line, doc: d.doc,
+      text: lines.slice(d.line - 1, d.endLine).join('\n'),
+      action: spec.actions.find(a => a.name === d.name),
+      property: spec.properties.find(p => p.name === d.name),
+    });
+  }
+  // Which definitions mention each name.
+  const uses = new Map();
+  for (const d of spec.definitions) {
+    for (const t of lex(index.get(d.name).text)) {
+      if (t.k !== 'id' || t.t === d.name || !index.has(t.t)) continue;
+      if (!uses.has(t.t)) uses.set(t.t, new Set());
+      uses.get(t.t).add(d.name);
+    }
+  }
+  for (const [name, entry] of index) entry.usedIn = [...(uses.get(name) ?? [])];
+  return index;
+}
+
+const refHTML = (name, e, declared) =>
+  `<span class="t-ref" data-name="${esc(name)}"${declared ? ' data-declared' : ''} tabindex="0">${e}</span>`;
+
+function tokenHTML(t, part, symbols, fixedWidth, refs = false, declared = false) {
+  const e = esc(part);
+  switch (t.k) {
+    case 'id': return refs && names.has(t.t) ? refHTML(t.t, e, declared) : e;
+    case 'com': return `<span class="t-com">${e}</span>`;
+    case 'str': return `<span class="t-str">${e}</span>`;
+    case 'kw': return `<span class="t-kw">${e}</span>`;
+    case 'rule': return `<span class="t-rule">${e}</span>`;
+    case 'prime': return `<span class="t-prime">${symbols ? '′' : e}</span>`;
+    case 'op':
+      if (!symbols || !SYMBOLS[t.t]) return `<span class="t-op">${e}</span>`;
+      return fixedWidth
+        ? `<span class="t-op sym" style="--w:${t.t.length}">${SYMBOLS[t.t]}</span>`
+        : `<span class="t-op">${SYMBOLS[t.t]}</span>`;
+    default: return e;
+  }
+}
+
+// A formula on one line, with symbols for operators.
+function tla(text, { refs = true } = {}) {
+  if (!text) return '';
+  return `<span class="f">${lex(text).map(t => t.k === 'ws' ? ' ' : tokenHTML(t, t.t, true, false, refs)).join('')}</span>`;
+}
+
+// Source with line numbers. Symbols keep the width of their ASCII form so alignment survives.
+// `module` says the text is a slice of the module starting at line `first`, so the place where a
+// name is declared can be told apart from the places that use it.
+function codeBlock(text, first = 1, { symbols = true, anchors = false, mark = null, refs = true, module = true } = {}) {
+  const lines = [''];
+  for (const t of lex(text)) {
+    const declared = module && t.k === 'id' && names.get(t.t)?.line === first + t.line - 1;
+    t.t.split('\n').forEach((part, i) => {
+      if (i > 0) lines.push('');
+      if (part) lines[lines.length - 1] += tokenHTML(t, part, symbols, true, refs, declared);
+    });
+  }
+  return `<div class="code">${lines.map((l, i) => {
+    const n = first + i;
+    return `<div class="ln${n === mark ? ' mark' : ''}"${anchors ? ` id="L${n}"` : ''}><span class="no">${n}</span><code>${l}</code></div>`;
+  }).join('')}</div>`;
+}
+
+/* ---------- data ---------- */
+
+async function api(path) {
+  const res = await fetch(path, { cache: 'no-store' });
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `${res.status} ${res.statusText}`);
+  return res.json();
+}
+
+/* ---------- views ---------- */
+
+function viewList({ root, specs }) {
+  setChrome(`${root}/`, null);
+  if (!specs.length) {
+    return `<div class="head"><h1>No specs yet</h1><p class="intro">There are no <code>.tla</code> files in <code>${esc(root)}/</code>. Add one and this page will update.</p></div>`;
+  }
+  return `
+  <div class="head">
+    <h1>Specs</h1>
+    <p class="intro">${plural(specs.length, 'spec')} in <code>${esc(root)}/</code>.</p>
+  </div>
+  <div class="specs">
+    ${specs.map(s => `
+      <a class="spec-card" href="${specHref(s.id)}">
+        <div><h2>${esc(s.module || s.id)}</h2><div class="path">${esc(s.id)}</div></div>
+        ${resultStatus(s.result)}
+        ${s.summary ? `<p>${esc(s.summary)}</p>` : ''}
+        <div class="counts">${plural(s.counts.variables, 'variable')} · ${plural(s.counts.actions, 'action')} · ${plural(s.counts.properties, 'property', 'properties')}</div>
+      </a>`).join('')}
+  </div>`;
+}
+
+function resultStatus(result) {
+  if (!result) return '<span class="status none">Not checked</span>';
+  return `<span class="status ${result.status}">${RESULT[result.status]}</span>`;
+}
+
+function viewOverview(spec) {
+  const file = spec.files.tla.split('/').pop();
+  return `
+  <div class="head">
+    <h1>${esc(spec.module)}</h1>
+    <div class="meta">
+      <code>${esc(spec.files.tla)}</code>
+      ${spec.files.cfg ? `<span>model <code>${esc(spec.files.cfg.split('/').pop())}</code></span>` : ''}
+      ${spec.extends.length ? `<span>extends ${spec.extends.map(esc).join(', ')}</span>` : ''}
+    </div>
+    ${spec.doc ? `<div class="lead doc">${paragraphs(spec.doc)}</div>` : ''}
+  </div>
+  ${spec.error ? `<p class="notice">This spec couldn’t be fully read (${esc(spec.error)}). The source is still available.</p>` : ''}
+  ${resultCard(spec, file)}
+  ${spec.constants.length ? `
+  <section>
+    <h2>Constants</h2>
+    <p>Parameters of the spec. The model sets their values for TLC.</p>
+    <div class="rows">${spec.constants.map(c => `
+      <div class="row"><span class="id">${esc(c.name)}</span><div>
+        ${c.doc ? `<div>${esc(c.doc)}</div>` : ''}
+        <div class="facts">${c.value != null ? `<div><span class="label">Model</span>${tla(`${c.name} = ${c.value}`)}</div>` : '<div class="muted">Not set by a model</div>'}</div>
+      </div></div>`).join('')}
+    </div>
+  </section>` : ''}
+  <section>
+    <h2>State</h2>
+    <p>${spec.variables.length ? `${plural(spec.variables.length, 'variable')} describe${spec.variables.length === 1 ? 's' : ''} the system at any moment.` : 'This module declares no variables.'}</p>
+    ${spec.variables.length ? `<div class="rows">${spec.variables.map(v => `
+      <div class="row"><span class="id">${esc(v.name)}</span><div>
+        ${v.doc ? `<div>${esc(v.doc)}</div>` : ''}
+        <div class="facts">
+          ${v.type ? `<div><span class="label">Type</span>${tla(v.type)}</div>` : ''}
+          ${v.init ? `<div><span class="label">Starts</span>${tla(v.init)}</div>` : ''}
+        </div>
+      </div></div>`).join('')}
+    </div>` : ''}
+  </section>
+  ${spec.lifecycles.length ? `
+  <section>
+    <h2>How values change</h2>
+    <p>Which actions move these variables from one value to another, read from the actions’ conditions and updates.</p>
+    ${spec.lifecycles.map(lifecycle).join('')}
+  </section>` : ''}
+  ${actionsSection(spec)}`;
+}
+
+function resultCard(spec, file) {
+  const r = spec.result;
+  if (!r) {
+    const base = file.replace(/\.tla$/, '');
+    return `<div class="result">
+      <div class="result-main"><div>
+        <span class="status none">Not checked</span>
+        <span>No TLC output found. Save TLC’s output next to the spec as <code>${esc(base)}.out</code> and it will show up here.</span>
+      </div></div>
+      <div class="cmd">java -jar tla2tools.jar ${esc(file)} | tee ${esc(base)}.out</div>
+    </div>`;
+  }
+  const others = spec.properties.filter(p => p.status !== 'violated');
+  const s = r.stats;
+  return `<div class="result ${r.status}">
+    <div class="result-main">
+      <div>
+        <span class="status ${r.status}">${RESULT[r.status]}</span>
+        <span class="result-title">${headline(r)}</span>
+        ${r.detail ? `<span>${esc(r.detail)}</span>` : ''}
+      </div>
+      ${spec.trace.length ? `<a class="btn" href="${specHref(spec.id, 'trace')}">See the trace →</a>` : ''}
+    </div>
+    <div class="result-rest">
+      ${others.map(p => `<span class="status ${p.status}"><code>${esc(p.name)}</code>&nbsp;${STATUS_SHORT[p.status]}</span>`).join('')}
+      <span class="stats">${fmt(s.distinct)} distinct states · depth ${fmt(s.depth)}${s.duration ? ` · ${esc(s.duration)}` : ''}${s.version ? ` · TLC ${esc(s.version)}` : ''}</span>
+    </div>
+  </div>`;
+}
+
+function lifecycle(l) {
+  const val = (v, cls = '') => `<span class="val ${cls}">${esc(v)}</span>`;
+  return `<div class="life">
+    <h3>${esc(l.variable)}${l.perKey ? '[…]' : ''}<span>starts as ${l.initial ? val(l.initial, 'initial') : 'unknown'}</span></h3>
+    <div class="moves">${l.transitions.map(t => `
+      <div class="move">
+        ${t.from === null ? val('any value', 'any') : val(t.from)}
+        <span class="arrow">→</span>
+        ${val(t.to)}
+        <span class="by">${t.actions.map(esc).join(', ')}</span>
+      </div>`).join('')}
+    </div>
+  </div>`;
+}
+
+function actionsSection(spec) {
+  if (!spec.actions.length) {
+    return `<section><h2>Actions</h2><p>${spec.spec.next ? `Couldn’t break <code>${esc(spec.spec.next)}</code> into actions. See the source.` : 'No next-state relation found.'}</p></section>`;
+  }
+  const sp = spec.spec;
+  const intro = [
+    sp.init ? `Behaviors start in <code>${esc(sp.init)}</code>.` : '',
+    sp.next ? `Every step is one of these actions from <code>${esc(sp.next)}</code>${sp.vars ? `, or a step that changes none of ${tla(sp.vars)}` : ''}.` : '',
+    sp.fairness.length ? `Fairness: ${sp.fairness.map(tla).join(', ')}.` : '',
+  ].join(' ');
+  const groups = [];
+  for (const a of spec.actions) {
+    const key = a.context.join(' / ');
+    let g = groups.find(x => x.key === key);
+    if (!g) groups.push(g = { key, context: a.context, actions: [] });
+    g.actions.push(a);
+  }
+  const heading = ctx => ctx.map(c => c.startsWith('\\E ') ? `for some ${tla(c.slice(3))}` : `in ${esc(c)}`).join(', ');
+  return `<section>
+    <h2>Actions</h2>
+    <p class="spec-line">${intro} Open one to see what it needs and what it changes.</p>
+    ${groups.map(g => `
+      ${groups.length > 1 ? `<h3 class="group">${g.context.length ? heading(g.context) : 'Directly'}</h3>` : ''}
+      <div>${g.actions.map(a => actionRow(spec, a)).join('')}</div>`).join('')}
+  </section>`;
+}
+
+function actionRow(spec, a) {
+  if (!a.name) {
+    return `<details class="act"><summary><span class="id">(unnamed step)</span><span class="what derived">Written inline in ${esc(spec.spec.next)}</span><span class="chev">›</span></summary>
+      <div class="act-body">${tla(a.inline)}</div></details>`;
+  }
+  const changes = a.writes.length ? `Changes ${a.writes.map(esc).join(', ')}` : 'Changes nothing';
+  return `<details class="act">
+    <summary>
+      <span class="id">${esc(a.name)}${a.params ? `(${esc(a.params)})` : ''}</span>
+      <span class="what">${a.doc ? esc(a.doc) : `<span class="derived">${changes}</span>`}</span>
+      <span class="chev" aria-hidden="true">›</span>
+    </summary>
+    <div class="act-body">
+      ${a.binders.length ? `<div class="clause"><span class="clause-label muted">Picks</span><ul>${a.binders.map(b => `<li>${tla(b)}</li>`).join('')}</ul></div>` : ''}
+      <div class="clause when"><span class="clause-label">When</span><ul>${a.guards.length ? a.guards.map(g => `<li>${tla(g.text)}</li>`).join('') : '<li class="muted">Always possible</li>'}</ul></div>
+      <div class="clause then"><span class="clause-label">Then</span><ul>${a.effects.length ? a.effects.map(e => `<li>${tla(e.text)}</li>`).join('') : '<li class="muted">No updates</li>'}</ul></div>
+      ${a.unchanged.length ? `<div class="clause keep"><span class="clause-label">Keeps</span><ul><li><code>${a.unchanged.map(esc).join(', ')}</code></li></ul></div>` : ''}
+      <a class="link" href="${specHref(spec.id, 'source', a.line)}">Line ${a.line} in the source</a>
+    </div>
+  </details>`;
+}
+
+function viewProperties(spec) {
+  if (!spec.properties.length) {
+    return `<div class="head"><h1>Properties</h1><p class="intro">No invariants or properties found. List them in ${spec.files.cfg ? `<code>${esc(spec.files.cfg)}</code>` : 'a <code>.cfg</code> file next to the spec'} with <code>INVARIANT</code> or <code>PROPERTY</code>.</p></div>`;
+  }
+  const order = { violated: 0, held: 1, holds: 2, unchecked: 3 };
+  const source = spec.files.cfg ? `listed in <code>${esc(spec.files.cfg.split('/').pop())}</code>` : 'found in the module (there is no model config)';
+  return `
+  <div class="head">
+    <h1>Properties</h1>
+    <p class="intro">What the spec says must always be true (invariants) or must happen over time (temporal properties), ${source}.</p>
+  </div>
+  <div class="props">
+    ${[...spec.properties].sort((a, b) => order[a.status] - order[b.status]).map(p => `
+      <article class="prop ${p.status}">
+        <div class="prop-head"><h2>${esc(p.name)}<span class="kind">${p.kind === 'invariant' ? 'Invariant' : 'Temporal property'}</span></h2><span class="status ${p.status}">${STATUS[p.status]}</span></div>
+        ${p.doc ? `<div class="doc">${paragraphs(p.doc)}</div>` : ''}
+        ${p.line ? codeBlock(p.text, p.line) : `<p class="muted">No definition named <code>${esc(p.name)}</code> in this module.</p>`}
+        <div class="foot"><span>${esc(p.note)}</span>${p.status === 'violated' && spec.trace.length ? `<a class="link" href="${specHref(spec.id, 'trace')}">See the trace →</a>` : ''}</div>
+      </article>`).join('')}
+  </div>`;
+}
+
+function viewTrace(spec) {
+  const r = spec.result;
+  const last = spec.trace.length - 1;
+  const actionLabel = a => a?.initial || !a ? 'Initial state' : `${a.name}${a.args ? `(${a.args})` : ''}`;
+  const value = text => tla(text);
+  const verdict = () => {
+    const err = r?.error;
+    if (!err) return '';
+    if (err.kind === 'invariant' || err.kind === 'action') return `<code>${esc(err.name)}</code> is false in this state.`;
+    if (err.kind === 'deadlock') return 'No action can happen in this state, so the system is stuck.';
+    return esc(r.headline);
+  };
+  return `
+  <div class="head">
+    <h1>${r ? headline(r) : 'Trace'}</h1>
+    <p class="intro">The behavior TLC found, one step at a time. Each step lists only what changed.</p>
+  </div>
+  <ol class="steps">
+    ${spec.trace.map((st, i) => {
+      if (st.kind === 'stuttering') return `<li class="step"><span class="n">${st.n}</span><div class="step-title">Stuttering: nothing changes from here on.</div></li>`;
+      if (st.kind === 'loop') return `<li class="step"><span class="n">${st.n}</span><div class="step-title">Back to state ${st.loopTo}, repeating forever.</div></li>`;
+      const a = st.action;
+      const changes = i === 0
+        ? Object.entries(st.vars).map(([k, v]) => `<li><span class="path">${esc(k)}</span><span>=</span><span>${value(v)}</span></li>`).join('')
+        : st.changes.map(c => c.added
+          ? `<li><span class="path">${esc(c.path)}</span>${c.added.map(x => `<span class="tag">gains</span><span class="to">${value(x)}</span>`).join('')}${c.removed.map(x => `<span class="tag">loses</span><span class="from">${value(x)}</span>`).join('')}</li>`
+          : `<li><span class="path">${esc(c.path)}</span>${c.from != null ? `<span class="from">${value(c.from)}</span><span class="tag">→</span>` : ''}<span class="to">${value(c.to)}</span></li>`).join('');
+      return `<li class="step${i === last && r?.status === 'error' ? ' last' : ''}">
+        <span class="n">${st.n}</span>
+        <div class="step-title">
+          <span class="id">${esc(actionLabel(a))}</span>
+          ${a?.line && (!a.module || a.module === spec.module) ? `<a class="link" href="${specHref(spec.id, 'source', a.line)}">line ${a.line}</a>` : ''}
+        </div>
+        <ul class="changes">${changes || '<li class="muted">Nothing changed.</li>'}</ul>
+        ${i > 0 ? `<details><summary>Full state</summary><dl class="state">${Object.entries(st.vars).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${value(v)}</dd>`).join('')}</dl></details>` : ''}
+        ${i === last && r?.status === 'error' ? `<p class="verdict">${verdict()}</p>` : ''}
+      </li>`;
+    }).join('')}
+  </ol>`;
+}
+
+function viewSource(spec, line, file) {
+  const symbols = prefs.symbols;
+  const showCfg = file === 'cfg' && spec.cfgSource != null;
+  return `
+  <div class="head">
+    <h1>Source</h1>
+    <p class="intro"><code>${esc(showCfg ? spec.files.cfg : spec.files.tla)}</code></p>
+  </div>
+  <div class="toolbar">
+    ${spec.cfgSource != null ? `<div class="toggle" role="group" aria-label="File">
+      <button data-file="tla" aria-pressed="${!showCfg}">${esc(spec.files.tla.split('/').pop())}</button><button data-file="cfg" aria-pressed="${showCfg}">${esc(spec.files.cfg.split('/').pop())}</button>
+    </div>` : ''}
+    <div class="toggle" role="group" aria-label="Operators">
+      <button data-symbols="1" aria-pressed="${symbols}">Symbols</button><button data-symbols="0" aria-pressed="${!symbols}">ASCII</button>
+    </div>
+  </div>
+  ${codeBlock(showCfg ? spec.cfgSource : spec.source, 1, { symbols, anchors: true, mark: showCfg ? null : line, module: !showCfg })}`;
+}
+
+/* ---------- shell ---------- */
+
+function setChrome(crumb, spec, tab) {
+  $crumb.textContent = crumb;
+  if (!spec) { $tabs.innerHTML = ''; return; }
+  const tabs = [
+    ['overview', 'Overview'],
+    ['properties', 'Properties', spec.properties.length],
+    ...(spec.trace.length ? [['trace', 'Trace', spec.trace.length]] : []),
+    ['source', 'Source'],
+  ];
+  $tabs.innerHTML = tabs.map(([id, label, n]) =>
+    `<a href="${specHref(spec.id, id)}"${id === tab ? ' aria-current="page"' : ''}>${label}${n != null ? `<span class="n">${n}</span>` : ''}</a>`).join('');
+}
+
+const state = { file: 'tla' };
+
+function parseRoute() {
+  const m = /^#\/spec\/([^/]+)(?:\/(\w+))?(?:\/(\d+))?$/.exec(location.hash);
+  if (!m) return { page: 'list' };
+  return { page: 'spec', id: decodeURIComponent(m[1]), tab: m[2] || 'overview', line: m[3] ? Number(m[3]) : null };
+}
+
+async function render({ keepScroll = false } = {}) {
+  const route = parseRoute();
+  const scroll = window.scrollY;
+  hideCard();
+  try {
+    if (route.page === 'list') {
+      names = new Map();
+      document.title = 'TLA Viewer';
+      $main.innerHTML = viewList(await api('/api/specs'));
+    } else {
+      const spec = await api(`/api/spec?id=${encodeURIComponent(route.id)}`);
+      names = nameIndex(spec);
+      card.specId = spec.id;
+      const tab = route.tab === 'trace' && !spec.trace.length ? 'overview' : route.tab;
+      document.title = `${spec.module} · TLA Viewer`;
+      setChrome(spec.id, spec, tab);
+      const views = { overview: viewOverview, properties: viewProperties, trace: viewTrace, source: s => viewSource(s, route.line, state.file) };
+      $main.innerHTML = (views[tab] || viewOverview)(spec);
+      if (tab === 'source' && route.line && !keepScroll) {
+        document.getElementById(`L${route.line}`)?.scrollIntoView({ block: 'center' });
+        return;
+      }
+    }
+  } catch (err) {
+    setChrome('', null);
+    $main.innerHTML = `<div class="head"><h1>Something went wrong</h1><p class="intro">${esc(err.message)}</p><p><a href="#/">Back to all specs</a></p></div>`;
+  }
+  window.scrollTo(0, keepScroll ? scroll : 0);
+}
+
+document.addEventListener('click', e => {
+  const ref = e.target.closest('.t-ref');
+  if (ref) { showCard(ref); return; }
+  if (!e.target.closest('#card')) hideCard();
+  const sym = e.target.closest('[data-symbols]');
+  if (sym) { prefs.symbols = sym.dataset.symbols === '1'; render({ keepScroll: true }); return; }
+  const file = e.target.closest('[data-file]');
+  if (file) { state.file = file.dataset.file; render({ keepScroll: true }); }
+});
+
+window.addEventListener('hashchange', () => { state.file = 'tla'; render(); });
+
+/* ---------- hover card: what a name means, where it is defined ---------- */
+
+const KIND = {
+  action: 'Action', invariant: 'Invariant', property: 'Temporal property', init: 'Initial state',
+  next: 'Next-state relation', spec: 'Specification', definition: 'Definition', variable: 'Variable', constant: 'Constant',
+};
+const card = { el: document.createElement('div'), anchor: null, specId: null, showTimer: null, hideTimer: null };
+card.el.id = 'card';
+card.el.className = 'card';
+card.el.setAttribute('role', 'tooltip');
+card.el.hidden = true;
+document.body.append(card.el);
+
+// Where a name is used, the card shows its definition. Where it is declared, the definition is
+// already on screen, so the card spells out what an action does instead.
+function cardHTML(n, { declared = false } = {}) {
+  const codes = names => `<code>${names.map(esc).join(', ')}</code>`;
+  const facts = [];
+  if (n.kind === 'variable') {
+    if (n.type) facts.push(`<div><span class="label">Type</span>${tla(n.type, { refs: false })}</div>`);
+    if (n.init) facts.push(`<div><span class="label">Starts</span>${tla(n.init, { refs: false })}</div>`);
+  } else if (n.kind === 'constant') {
+    facts.push(n.value != null ? `<div><span class="label">Model</span>${tla(`${n.name} = ${n.value}`, { refs: false })}</div>` : '<div class="muted">Not set by a model</div>');
+  } else if (n.action) {
+    const a = n.action;
+    facts.push(`<div>${a.writes.length ? `Changes ${codes(a.writes)}` : 'Changes nothing'}${a.unchanged.length ? ` · keeps ${codes(a.unchanged)}` : ''}${a.guards.length ? '' : ' · always possible'}</div>`);
+  } else if (n.property) {
+    facts.push(`<div><span class="status ${n.property.status}">${STATUS[n.property.status]}</span></div>`);
+  }
+  if (n.usedIn.length) {
+    const shown = n.usedIn.slice(0, 8);
+    facts.push(`<div><span class="label">Used in</span>${codes(shown)}${n.usedIn.length > shown.length ? ` and ${n.usedIn.length - shown.length} more` : ''}</div>`);
+  }
+  const a = declared && n.action;
+  const clauses = a ? `
+    <div class="clause when"><span class="clause-label">When</span><ul>${a.guards.length ? a.guards.map(g => `<li>${tla(g.text, { refs: false })}</li>`).join('') : '<li class="muted">Always possible</li>'}</ul></div>
+    <div class="clause then"><span class="clause-label">Then</span><ul>${a.effects.length ? a.effects.map(e => `<li>${tla(e.text, { refs: false })}</li>`).join('') : '<li class="muted">No updates</li>'}</ul></div>
+    ${a.unchanged.length ? `<div class="clause keep"><span class="clause-label">Keeps</span><ul><li>${codes(a.unchanged)}</li></ul></div>` : ''}` : '';
+  return `
+    <div class="card-head">
+      <span class="card-name">${esc(n.name)}${n.params ? `(${esc(n.params)})` : ''}</span>
+      <span class="card-kind">${KIND[n.kind] || 'Definition'}</span>
+      ${n.line && !declared ? `<a class="link" href="${specHref(card.specId, 'source', n.line)}">line ${n.line}</a>` : ''}
+    </div>
+    ${n.doc ? `<div class="card-doc">${paragraphs(n.doc)}</div>` : ''}
+    ${facts.length ? `<div class="facts">${facts.join('')}</div>` : ''}
+    ${clauses}
+    ${n.text && !declared ? codeBlock(n.text, n.line, { symbols: prefs.symbols, refs: false }) : ''}`;
+}
+
+function showCard(ref) {
+  clearTimeout(card.showTimer);
+  clearTimeout(card.hideTimer);
+  const n = names.get(ref.dataset.name);
+  if (!n) return;
+  card.anchor?.removeAttribute('aria-describedby');
+  card.anchor = ref;
+  ref.setAttribute('aria-describedby', 'card');
+  card.el.innerHTML = cardHTML(n, { declared: 'declared' in ref.dataset });
+  card.el.hidden = false;
+  // Below the name if it fits, otherwise above, otherwise as much as the window allows.
+  const r = ref.getBoundingClientRect();
+  const w = card.el.offsetWidth, h = card.el.offsetHeight, gap = 6, margin = 8;
+  let top = r.bottom + gap;
+  if (top + h > innerHeight - margin) top = r.top - gap - h >= margin ? r.top - gap - h : Math.max(margin, innerHeight - margin - h);
+  card.el.style.left = `${Math.max(margin, Math.min(r.left, innerWidth - w - margin)) + scrollX}px`;
+  card.el.style.top = `${top + scrollY}px`;
+}
+
+function hideCard() {
+  clearTimeout(card.showTimer);
+  clearTimeout(card.hideTimer);
+  card.el.hidden = true;
+  card.anchor?.removeAttribute('aria-describedby');
+  card.anchor = null;
+}
+
+const hideCardSoon = () => {
+  clearTimeout(card.hideTimer);
+  card.hideTimer = setTimeout(hideCard, 200);
+};
+
+document.addEventListener('mouseover', e => {
+  const ref = e.target.closest('.t-ref');
+  if (ref) {
+    clearTimeout(card.hideTimer);
+    if (ref !== card.anchor) {
+      clearTimeout(card.showTimer);
+      card.showTimer = setTimeout(() => showCard(ref), 150);
+    }
+  } else if (e.target.closest('#card')) {
+    clearTimeout(card.hideTimer);
+  } else {
+    clearTimeout(card.showTimer);
+    if (card.anchor) hideCardSoon();
+  }
+});
+document.addEventListener('focusin', e => {
+  const ref = e.target.closest?.('.t-ref');
+  if (ref) showCard(ref);
+  else if (card.anchor && !e.target.closest?.('#card')) hideCardSoon();
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && card.anchor) hideCard(); });
+
+// The server tells us when spec files change; re-render in place. A server started with --dev also
+// asks for a full reload when the viewer's own files change, or when it comes back after a restart.
+try {
+  const events = new EventSource('/api/events');
+  let dev = false, connected = false;
+  events.onopen = () => {
+    if (dev && connected) location.reload();
+    connected = true;
+  };
+  events.onmessage = () => render({ keepScroll: true });
+  events.addEventListener('hello', e => { dev = e.data === 'dev'; });
+  events.addEventListener('reload', () => location.reload());
+} catch { /* no live updates */ }
+
+render();

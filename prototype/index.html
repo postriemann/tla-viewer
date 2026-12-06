@@ -1,0 +1,668 @@
+<title>TLA Viewer</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Lora:ital,wght@0,400;0,500;0,600;1,400;1,500&family=Poppins:wght@400;500;600&display=swap">
+<style>
+:root {
+  --bg: #faf9f5;
+  --surface: #f0eee6;
+  --line: #e8e6dc;
+  --line-strong: #d3d1c7;
+  --ink: #141413;
+  --ink-2: #5e5d59;
+  --ink-3: #87867f;
+  --accent: #d97757;
+  --accent-text: #b5583a;
+  --accent-soft: #f6e4dc;
+  --blue: #6a9bcc;
+  --blue-soft: #dde8f3;
+  --blue-text: #3d6b98;
+  --green: #788c5d;
+  --green-soft: #e4e9da;
+  --green-text: #566a3f;
+  --bad: #b8432f;
+  --bad-soft: #f5dfd8;
+  --slate: #5e5d59;
+  --slate-ink: #faf9f5;
+  --on-green: #ffffff;
+  --sans: "Poppins", Arial, sans-serif;
+  --serif: "Lora", Georgia, serif;
+  --mono: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #141413; --surface: #1f1e1b; --line: #2e2d29; --line-strong: #44433e;
+    --ink: #faf9f5; --ink-2: #b0aea5; --ink-3: #8a887f;
+    --accent-text: #e8957a; --accent-soft: #3a2219;
+    --blue-soft: #1d2a37; --blue-text: #9dc0e3;
+    --green-soft: #252b1d; --green-text: #aabd8e;
+    --bad: #e2725e; --bad-soft: #3b1c16;
+    --slate: #b0aea5; --slate-ink: #141413;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #141413; --surface: #1f1e1b; --line: #2e2d29; --line-strong: #44433e;
+  --ink: #faf9f5; --ink-2: #b0aea5; --ink-3: #8a887f;
+  --accent-text: #e8957a; --accent-soft: #3a2219;
+  --blue-soft: #1d2a37; --blue-text: #9dc0e3;
+  --green-soft: #252b1d; --green-text: #aabd8e;
+  --bad: #e2725e; --bad-soft: #3b1c16;
+  --slate: #b0aea5; --slate-ink: #141413;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink);
+  font-family: var(--serif); font-size: 16px; line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+p { margin: 0; }
+h1, h2, h3 { margin: 0; font-family: var(--sans); font-weight: 600; text-wrap: balance; }
+a { color: var(--accent-text); }
+button { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+
+.wrap { max-width: 880px; margin: 0 auto; padding-inline: 24px; }
+.top { border-bottom: 1px solid var(--line); position: sticky; top: env(safe-area-inset-top, 0px); background: var(--bg); z-index: 5; }
+.top-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; padding-top: 16px; font-family: var(--sans); }
+.brand { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 15px; }
+.brand-mark { width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: #fff; display: grid; place-items: center; font-family: var(--sans); font-size: 12px; font-weight: 600; line-height: 1; }
+.file { font-family: var(--mono); font-size: 12.5px; color: var(--ink-2); }
+.proto { margin-left: auto; font-size: 12px; color: var(--ink-3); }
+.tabs { display: flex; gap: 28px; overflow-x: auto; margin-top: 4px; }
+.tabs button {
+  background: none; border: 0; border-bottom: 2px solid transparent; padding: 12px 0 11px;
+  font-family: var(--sans); font-size: 14px; font-weight: 500; color: var(--ink-2); cursor: pointer; white-space: nowrap;
+}
+.tabs button:hover { color: var(--ink); }
+.tabs button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); }
+
+main { padding-block: 44px 96px; }
+.head { display: flex; flex-direction: column; gap: 10px; }
+.head h1 { font-size: 34px; letter-spacing: -.015em; line-height: 1.15; }
+.meta { font-family: var(--sans); font-size: 13px; color: var(--ink-3); }
+.lead { font-size: 18px; max-width: 62ch; }
+.intro { color: var(--ink-2); max-width: 62ch; }
+section { margin-top: 52px; }
+section > h2 { font-size: 19px; margin-bottom: 4px; }
+section > h2 + p { color: var(--ink-2); margin-bottom: 18px; }
+h3.group { font-size: 12px; font-weight: 500; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); margin: 22px 0 6px; }
+
+.btn {
+  display: inline-flex; align-items: center; gap: 6px; padding: 8px 16px; border-radius: 8px;
+  font-family: var(--sans); font-size: 13.5px; font-weight: 500; text-decoration: none; white-space: nowrap;
+  background: var(--ink); color: var(--bg); border: 0; cursor: pointer;
+}
+.btn:hover { opacity: .88; }
+.link { font-family: var(--sans); font-size: 13.5px; font-weight: 500; color: var(--accent-text); text-decoration: none; background: none; border: 0; padding: 0; cursor: pointer; }
+.link:hover { text-decoration: underline; }
+
+.status { display: inline-flex; align-items: center; gap: 6px; font-family: var(--sans); font-size: 12.5px; font-weight: 500; white-space: nowrap; }
+.status::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.status.holds { color: var(--green-text); }
+.status.violated { color: var(--bad); }
+.status.unchecked { color: var(--ink-3); }
+.status.unchecked::before { background: transparent; box-shadow: inset 0 0 0 1.5px currentColor; }
+
+.result { margin-top: 28px; padding: 20px 24px; border-radius: 12px; background: var(--bad-soft); display: flex; flex-direction: column; gap: 12px; }
+.result-main { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; justify-content: space-between; }
+.result-main p { max-width: 54ch; }
+.result-rest { display: flex; flex-wrap: wrap; gap: 6px 20px; padding-top: 12px; border-top: 1px solid color-mix(in srgb, var(--bad) 20%, transparent); }
+
+code, .id { font-family: var(--mono); font-size: .86em; }
+.m { font-family: var(--serif); }
+.m i { font-style: italic; }
+.m .m-str { font-family: var(--mono); font-size: .8em; color: var(--ink-2); }
+.m .m-kw { font-variant-caps: all-small-caps; letter-spacing: .05em; }
+.m .m-var:has(+ .m-prime), .m .m-prime { color: var(--accent-text); }
+.m sub { font-size: .7em; }
+
+.rows { border-top: 1px solid var(--line); }
+.row { display: grid; grid-template-columns: 150px minmax(0, 1fr) 150px; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--line); align-items: baseline; }
+.row .id { color: var(--ink); }
+.row .starts { font-size: 14px; color: var(--ink-2); }
+.row .starts .label { font-family: var(--sans); font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-3); margin-right: 6px; }
+.rows.vars .row:first-child { padding-top: 0; }
+
+.diagram { margin-top: 4px; padding: 20px 12px 12px; border-radius: 12px; background: var(--surface); overflow-x: auto; }
+.fsm { display: block; margin: 0 auto; max-width: 100%; height: auto; }
+.fsm .n rect { fill: var(--vb); }
+.fsm .n text { fill: var(--vf); font-family: var(--mono); font-size: 12px; }
+.fsm .e { fill: none; stroke: var(--ink-3); stroke-width: 1.25; }
+.fsm .e.bad { stroke: var(--bad); stroke-dasharray: 5 4; stroke-width: 1.5; }
+.fsm .ah { fill: var(--ink-3); }
+.fsm .ah.bad { fill: var(--bad); }
+.fsm .dot { fill: var(--ink-3); }
+.fsm .el { fill: var(--ink-2); font-family: var(--sans); font-size: 11.5px; }
+.fsm .el.bad { fill: var(--bad); font-weight: 500; }
+.fsm .el.muted { fill: var(--ink-3); }
+.caption { margin-top: 8px; font-family: var(--sans); font-size: 12.5px; color: var(--ink-3); display: flex; align-items: center; gap: 8px; }
+.dash { display: inline-block; width: 22px; border-top: 1.5px dashed var(--bad); }
+
+.v-working, .v-init { --vb: var(--line); --vf: var(--ink-2); }
+.v-prepared { --vb: var(--blue-soft); --vf: var(--blue-text); }
+.v-committed { --vb: var(--green); --vf: var(--on-green); }
+.v-aborted { --vb: var(--slate); --vf: var(--slate-ink); }
+.val { display: inline-block; width: 84px; padding: 2px 0; border-radius: 6px; text-align: center; background: var(--vb); color: var(--vf); font-family: var(--mono); font-size: 11.5px; line-height: 18px; }
+.val.chg { box-shadow: 0 0 0 2px var(--accent); }
+.val.viol { box-shadow: 0 0 0 2px var(--bad); }
+
+details.act { border-bottom: 1px solid var(--line); }
+details.act summary { display: grid; grid-template-columns: 236px minmax(0, 1fr) auto; gap: 16px; padding: 12px 0; cursor: pointer; list-style: none; align-items: baseline; }
+details.act summary::-webkit-details-marker { display: none; }
+details.act summary:hover .id { color: var(--accent-text); }
+details.act summary .chev { font-family: var(--sans); font-size: 12px; color: var(--ink-3); transition: transform .15s; }
+details.act[open] summary .chev { transform: rotate(90deg); }
+.tag { display: inline-block; margin-left: 8px; padding: 0 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-text); font-family: var(--sans); font-size: 11px; font-weight: 500; line-height: 20px; vertical-align: 1px; }
+details.act .code { margin: 0 0 16px; }
+
+.code { background: var(--surface); border-radius: 10px; padding-block: 12px; overflow-x: auto; font-family: var(--mono); font-size: 13px; line-height: 1.7; }
+.ln { display: grid; grid-template-columns: 48px max-content; min-width: max-content; }
+.ln .no { color: var(--ink-3); text-align: right; padding-right: 16px; user-select: none; font-variant-numeric: tabular-nums; }
+.ln code { font-size: inherit; white-space: pre; padding-right: 32px; }
+.ln.mod { background: var(--accent-soft); }
+.ln.was { background: var(--bad-soft); }
+.ln.was code { color: var(--ink-2); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--bad) 60%, transparent); }
+.ln.was .no { font-family: var(--sans); font-size: 10.5px; color: var(--bad); }
+.t-kw { color: var(--accent-text); font-weight: 500; }
+.t-com { color: var(--ink-3); font-style: italic; }
+.t-str { color: var(--green-text); }
+.t-op { color: var(--ink-2); }
+.t-prime { color: var(--accent-text); font-weight: 500; }
+.t-rule { color: var(--line-strong); }
+.sym { display: inline-block; width: calc(var(--w) * 1ch); text-align: center; }
+
+.props { display: flex; flex-direction: column; gap: 14px; margin-top: 28px; }
+.prop { padding: 20px 24px; border-radius: 12px; background: var(--surface); display: flex; flex-direction: column; gap: 10px; }
+.prop.violated { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--bad) 45%, transparent); }
+.prop-head { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 16px; }
+.prop-head h2 { font-family: var(--mono); font-size: 16px; font-weight: 500; }
+.prop .kind { font-family: var(--sans); font-size: 12.5px; color: var(--ink-3); margin-left: 10px; font-weight: 400; }
+.formula { padding: 12px 16px; border-radius: 8px; background: var(--bg); font-size: 17px; overflow-x: auto; }
+.conj { display: flex; flex-direction: column; }
+.prop .foot { font-family: var(--sans); font-size: 13px; color: var(--ink-2); display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: baseline; }
+
+.legend { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 24px; font-family: var(--sans); font-size: 12.5px; color: var(--ink-2); }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.sw { width: 12px; height: 12px; border-radius: 3px; background: var(--vb); }
+.sw.chg { background: transparent; box-shadow: inset 0 0 0 2px var(--accent); }
+.steps { list-style: none; margin: 20px 0 0; padding: 0; }
+.step, .steps-head { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; gap: 8px 14px; align-items: center; }
+.steps-head { padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.steps-head .cols { display: flex; gap: 6px; }
+.steps-head .cols span { width: 84px; text-align: center; font-family: var(--mono); font-size: 11.5px; color: var(--ink-3); }
+.step { padding: 12px 0; border-bottom: 1px solid var(--line); }
+.step .n { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font-family: var(--sans); font-size: 12px; font-weight: 500; background: var(--surface); color: var(--ink-2); }
+.step .act { display: block; font-family: var(--mono); font-size: 12px; color: var(--ink-3); }
+.step .pills { display: flex; gap: 6px; }
+.step .note { grid-column: 2 / -1; padding: 10px 14px; border-radius: 8px; font-size: 14.5px; }
+.step.culprit .n { background: var(--accent); color: #fff; }
+.step.culprit .note { background: var(--accent-soft); }
+.step.broken .n { background: var(--bad); color: #fff; }
+.step.broken .note { background: var(--bad-soft); }
+
+.toggle { display: inline-flex; padding: 3px; border-radius: 8px; background: var(--surface); margin: 24px 0 12px; }
+.toggle button { border: 0; background: none; padding: 4px 14px; border-radius: 6px; font-family: var(--sans); font-size: 13px; font-weight: 500; color: var(--ink-2); cursor: pointer; }
+.toggle button[aria-pressed="true"] { background: var(--bg); color: var(--ink); box-shadow: 0 1px 2px rgba(20, 20, 19, .08); }
+
+@media (max-width: 680px) {
+  .wrap { padding-inline: 16px; }
+  .proto { width: 100%; margin-left: 0; }
+  main { padding-top: 32px; }
+  .head h1 { font-size: 28px; }
+  .row, details.act summary { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  details.act summary { grid-template-columns: minmax(0, 1fr) auto; }
+  details.act summary > span:nth-child(2) { grid-column: 1 / -1; grid-row: 2; }
+  .steps-head { display: none; }
+  .step { grid-template-columns: 36px minmax(0, 1fr); }
+  .step .pills { grid-column: 2; flex-wrap: wrap; }
+  .val { width: 76px; }
+}
+@media (prefers-reduced-motion: reduce) { details.act summary .chev { transition: none; } }
+</style>
+
+<header class="top">
+  <div class="wrap">
+    <div class="top-row">
+      <span class="brand"><span class="brand-mark" aria-hidden="true">T</span>TLA Viewer</span>
+      <span class="file">specs/TwoPhase.tla</span>
+      <span class="proto">Prototype with an example spec and TLC run</span>
+    </div>
+    <nav class="tabs" role="tablist" id="tabs"></nav>
+  </div>
+</header>
+<main class="wrap" id="main"></main>
+
+<script>
+const T = String.raw;
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+/* ---------- Example input: TwoPhase.tla with one uncommitted edit, plus the TLC result ---------- */
+
+const SRC = String.raw`------------------------------ MODULE TwoPhase ------------------------------
+(***************************************************************************)
+(* The two-phase commit protocol. A transaction manager (TM) coordinates   *)
+(* a set of resource managers (RMs). The TM commits the transaction only   *)
+(* if every RM has prepared. Any RM may abort before it prepares.          *)
+(***************************************************************************)
+CONSTANT RM          \* The set of resource managers
+
+VARIABLES
+  rmState,           \* rmState[rm] is the state of resource manager rm.
+  tmState,           \* The state of the transaction manager.
+  tmPrepared,        \* The set of RMs from which the TM has received "Prepared".
+  msgs               \* The set of all messages that have been sent.
+
+vars == <<rmState, tmState, tmPrepared, msgs>>
+
+Messages ==
+  [type : {"Prepared"}, rm : RM]  \cup  [type : {"Commit", "Abort"}]
+
+TPTypeOK ==
+  /\ rmState \in [RM -> {"working", "prepared", "committed", "aborted"}]
+  /\ tmState \in {"init", "committed", "aborted"}
+  /\ tmPrepared \subseteq RM
+  /\ msgs \subseteq Messages
+
+TPInit ==
+  /\ rmState = [rm \in RM |-> "working"]
+  /\ tmState = "init"
+  /\ tmPrepared = {}
+  /\ msgs = {}
+
+TMRcvPrepared(rm) ==
+  /\ tmState = "init"
+  /\ [type |-> "Prepared", rm |-> rm] \in msgs
+  /\ tmPrepared' = tmPrepared \cup {rm}
+  /\ UNCHANGED <<rmState, tmState, msgs>>
+
+TMCommit ==
+  /\ tmState = "init"
+  /\ tmPrepared = RM
+  /\ tmState' = "committed"
+  /\ msgs' = msgs \cup {[type |-> "Commit"]}
+  /\ UNCHANGED <<rmState, tmPrepared>>
+
+TMAbort ==
+  /\ tmState = "init"
+  /\ tmState' = "aborted"
+  /\ msgs' = msgs \cup {[type |-> "Abort"]}
+  /\ UNCHANGED <<rmState, tmPrepared>>
+
+RMPrepare(rm) ==
+  /\ rmState[rm] = "working"
+  /\ rmState' = [rmState EXCEPT ![rm] = "prepared"]
+  /\ msgs' = msgs \cup {[type |-> "Prepared", rm |-> rm]}
+  /\ UNCHANGED <<tmState, tmPrepared>>
+
+RMChooseToAbort(rm) ==
+  /\ rmState[rm] \in {"working", "prepared"}
+  /\ rmState' = [rmState EXCEPT ![rm] = "aborted"]
+  /\ UNCHANGED <<tmState, tmPrepared, msgs>>
+
+RMRcvCommitMsg(rm) ==
+  /\ [type |-> "Commit"] \in msgs
+  /\ rmState' = [rmState EXCEPT ![rm] = "committed"]
+  /\ UNCHANGED <<tmState, tmPrepared, msgs>>
+
+RMRcvAbortMsg(rm) ==
+  /\ [type |-> "Abort"] \in msgs
+  /\ rmState' = [rmState EXCEPT ![rm] = "aborted"]
+  /\ UNCHANGED <<tmState, tmPrepared, msgs>>
+
+TPNext ==
+  \/ TMCommit \/ TMAbort
+  \/ \E rm \in RM :
+       \/ TMRcvPrepared(rm) \/ RMPrepare(rm) \/ RMChooseToAbort(rm)
+       \/ RMRcvCommitMsg(rm) \/ RMRcvAbortMsg(rm)
+
+TPSpec == TPInit /\ [][TPNext]_vars /\ WF_vars(TPNext)
+
+-----------------------------------------------------------------------------
+\* Properties checked by TLC (see MC.cfg).
+
+TCConsistent ==
+  \A rm1, rm2 \in RM : ~ /\ rmState[rm1] = "aborted"
+                         /\ rmState[rm2] = "committed"
+
+Termination ==
+  <>(\A rm \in RM : rmState[rm] \in {"committed", "aborted"})
+
+THEOREM TPSpec => [](TPTypeOK /\ TCConsistent)
+=============================================================================`;
+
+// The edited line, and what it was at the last commit.
+const EDIT = { match: T`\in {"working", "prepared"}`, was: T`  /\ rmState[rm] = "working"` };
+
+const VARS = [
+  { name: 'rmState', say: 'Each RM’s state: working, prepared, committed or aborted.', starts: 'all working' },
+  { name: 'tmState', say: 'The TM’s decision: init, committed or aborted.', starts: 'init' },
+  { name: 'tmPrepared', say: 'The RMs the TM knows have prepared.', starts: 'none' },
+  { name: 'msgs', say: 'Every message sent so far. Messages are never removed.', starts: 'none' },
+];
+
+const ACTIONS = [
+  { name: 'TMRcvPrepared', param: 'rm', who: 'tm', say: 'Records that rm has prepared.' },
+  { name: 'TMCommit', who: 'tm', say: 'Commits once every RM has prepared, and tells the RMs.' },
+  { name: 'TMAbort', who: 'tm', say: 'Aborts at any time before deciding, and tells the RMs.' },
+  { name: 'RMPrepare', param: 'rm', who: 'rm', say: 'Votes yes. It becomes prepared and tells the TM.' },
+  { name: 'RMChooseToAbort', param: 'rm', who: 'rm', say: 'Aborts on its own.', edited: true },
+  { name: 'RMRcvCommitMsg', param: 'rm', who: 'rm', say: 'Commits once the TM has committed.' },
+  { name: 'RMRcvAbortMsg', param: 'rm', who: 'rm', say: 'Aborts once the TM has aborted.' },
+];
+
+const PROPS = [
+  {
+    name: 'TCConsistent', kind: 'Invariant', status: 'violated',
+    say: 'All RMs agree on the outcome. No RM is committed while another is aborted.',
+    f: T`\A rm1, rm2 \in RM : ~(rmState[rm1] = "aborted" /\ rmState[rm2] = "committed")`,
+    result: 'Broken after 9 steps.',
+  },
+  {
+    name: 'TPTypeOK', kind: 'Invariant', status: 'holds',
+    say: 'Every variable always holds the expected kind of value.',
+    conj: [
+      T`rmState \in [RM -> {"working", "prepared", "committed", "aborted"}]`,
+      T`tmState \in {"init", "committed", "aborted"}`,
+      T`tmPrepared \subseteq RM`,
+      T`msgs \subseteq Messages`,
+    ],
+    result: 'Held in all 221 states TLC reached.',
+  },
+  {
+    name: 'Termination', kind: 'Temporal property', status: 'unchecked',
+    say: 'Every RM eventually finishes, either committed or aborted.',
+    f: T`<>(\A rm \in RM : rmState[rm] \in {"committed", "aborted"})`,
+    result: 'TLC stopped at the violation before checking this.',
+  },
+];
+const STATUS = { holds: 'Holds', violated: 'Violated', unchecked: 'Not checked' };
+
+// The counterexample TLC printed, as the actions it took. States are replayed from these.
+const RMS = ['r1', 'r2', 'r3'];
+const STEPS = [
+  { say: 'Start. Every RM is working and no messages have been sent.', act: 'TPInit' },
+  { say: 'r1 votes yes.', act: 'RMPrepare', arg: 'r1' },
+  { say: 'r2 votes yes.', act: 'RMPrepare', arg: 'r2' },
+  { say: 'r3 votes yes.', act: 'RMPrepare', arg: 'r3' },
+  { say: 'The TM records r1’s vote.', act: 'TMRcvPrepared', arg: 'r1' },
+  { say: 'The TM records r2’s vote.', act: 'TMRcvPrepared', arg: 'r2' },
+  { say: 'The TM records r3’s vote. It now believes every RM is prepared.', act: 'TMRcvPrepared', arg: 'r3' },
+  {
+    say: 'r3 aborts, although it already voted yes.', act: 'RMChooseToAbort', arg: 'r3', culprit: true,
+    note: 'This is where it goes wrong. The edited <code>RMChooseToAbort</code> lets a prepared RM abort. Before the edit, only a working RM could.',
+  },
+  { say: 'The TM commits. It has no way to see that r3 aborted.', act: 'TMCommit' },
+  {
+    say: 'r1 commits.', act: 'RMRcvCommitMsg', arg: 'r1',
+    note: '<code>TCConsistent</code> is now false: r1 is committed and r3 is aborted.',
+  },
+];
+const APPLY = {
+  RMPrepare: (s, r) => ({ ...s, rm: { ...s.rm, [r]: 'prepared' } }),
+  RMChooseToAbort: (s, r) => ({ ...s, rm: { ...s.rm, [r]: 'aborted' } }),
+  RMRcvCommitMsg: (s, r) => ({ ...s, rm: { ...s.rm, [r]: 'committed' } }),
+  TMRcvPrepared: s => s,
+  TMCommit: s => ({ ...s, tm: 'committed' }),
+};
+const STATES = [];
+STEPS.forEach((st, k) => STATES.push(k === 0 ? { rm: { r1: 'working', r2: 'working', r3: 'working' }, tm: 'init' } : APPLY[st.act](STATES[k - 1], st.arg)));
+
+/* ---------- TLA+ rendering ---------- */
+
+const SYM = {
+  '==': '≜', '/\\': '∧', '\\/': '∨', '\\in': '∈', '\\notin': '∉', '\\A': '∀', '\\E': '∃',
+  '\\cup': '∪', '\\cap': '∩', '\\subseteq': '⊆', '|->': '↦', '->': '→', '=>': '⇒',
+  '<=>': '⇔', '~': '¬', '[]': '□', '<>': '◇', '<<': '⟨', '>>': '⟩', '#': '≠', '/=': '≠', '<=': '≤', '>=': '≥',
+};
+const KW = new Set(['MODULE', 'EXTENDS', 'CONSTANT', 'CONSTANTS', 'VARIABLE', 'VARIABLES', 'UNCHANGED', 'EXCEPT',
+  'SUBSET', 'UNION', 'DOMAIN', 'THEOREM', 'INSTANCE', 'LET', 'IN', 'IF', 'THEN', 'ELSE', 'CHOOSE', 'TRUE', 'FALSE']);
+const VARNAMES = new Set(VARS.map(v => v.name));
+const TOK = /(\(\*.*?\*\))|(\\\*.*$)|("(?:[^"\\]|\\.)*")|(-{4,}|={4,})|(\\[A-Za-z]+)|(<=>|\|->|->|=>|<=|>=|<<|>>|<>|\[\]|\/\\|\\\/|==|\/=|~|#|')|([A-Za-z_][A-Za-z0-9_]*)|(\s+)|([\s\S])/g;
+
+function tokens(s) {
+  const out = [];
+  TOK.lastIndex = 0;
+  let m;
+  while ((m = TOK.exec(s))) {
+    const [t, com, lcom, str, rule, bs, op, id, ws] = m;
+    if (com || lcom) out.push({ k: 'com', t });
+    else if (str) out.push({ k: 'str', t });
+    else if (rule) out.push({ k: 'rule', t });
+    else if (bs) out.push(SYM[bs] ? { k: 'op', t, sym: SYM[bs] } : { k: 'id', t });
+    else if (op) out.push(op === "'" ? { k: 'prime', t } : { k: 'op', t, sym: SYM[op] || op });
+    else if (id) out.push({ k: KW.has(id) ? 'kw' : 'id', t });
+    else if (ws) out.push({ k: 'ws', t });
+    else out.push({ k: 'p', t });
+  }
+  return out;
+}
+
+// Typeset a formula the way tla2tex does: italic identifiers, symbols for operators.
+function math(src) {
+  return tokens(src).map(tk => {
+    switch (tk.k) {
+      case 'id': {
+        const wf = /^(WF|SF)_(\w+)$/.exec(tk.t);
+        if (wf) return `<span class="m-kw">${wf[1]}</span><sub><i>${wf[2]}</i></sub>`;
+        if (tk.t.startsWith('_')) return `<sub><i>${tk.t.slice(1)}</i></sub>`;
+        return `<i${VARNAMES.has(tk.t) ? ' class="m-var"' : ''}>${esc(tk.t)}</i>`;
+      }
+      case 'kw': return `<span class="m-kw">${tk.t}</span>`;
+      case 'str': return `<span class="m-str">${esc(tk.t)}</span>`;
+      case 'op': return esc(tk.sym);
+      case 'prime': return '<span class="m-prime">′</span>';
+      default: return esc(tk.t);
+    }
+  }).join('');
+}
+const M = src => `<span class="m">${math(src)}</span>`;
+
+function codeLine(line) {
+  const typeset = state.symbols;
+  return tokens(line).map(tk => {
+    const t = esc(tk.t);
+    switch (tk.k) {
+      case 'com': return `<span class="t-com">${t}</span>`;
+      case 'str': return `<span class="t-str">${t}</span>`;
+      case 'rule': return `<span class="t-rule">${t}</span>`;
+      case 'kw': return `<span class="t-kw">${t}</span>`;
+      case 'prime': return `<span class="t-prime">${typeset ? '′' : t}</span>`;
+      case 'op':
+        return typeset && tk.sym !== tk.t
+          ? `<span class="t-op sym" style="--w:${tk.t.length}">${tk.sym}</span>`
+          : `<span class="t-op">${t}</span>`;
+      default: return t;
+    }
+  }).join('');
+}
+
+// Source lines [from, to), with the edited line shown against its committed version.
+const LINES = SRC.split('\n');
+function code(from = 0, to = LINES.length) {
+  return `<div class="code">${LINES.slice(from, to).map((l, k) => {
+    const n = from + k + 1;
+    const edited = l.includes(EDIT.match);
+    const was = edited ? `<div class="ln was"><span class="no">was</span><code>${codeLine(EDIT.was)}</code></div>` : '';
+    return `${was}<div class="ln ${edited ? 'mod' : ''}"><span class="no">${n}</span><code>${codeLine(l)}</code></div>`;
+  }).join('')}</div>`;
+}
+function definition(name) {
+  const start = LINES.findIndex(l => new RegExp(`^${name}\\b.*==`).test(l));
+  let end = start;
+  while (end < LINES.length && LINES[end].trim() !== '') end++;
+  return code(start, end);
+}
+
+/* ---------- views ---------- */
+
+function viewOverview() {
+  const actionRows = who => ACTIONS.filter(a => a.who === who).map(a => `
+    <details class="act">
+      <summary>
+        <span class="id">${a.name}${a.param ? `(${a.param})` : ''}${a.edited ? '<span class="tag">edited</span>' : ''}</span>
+        <span>${a.say}</span>
+        <span class="chev" aria-hidden="true">›</span>
+      </summary>
+      ${definition(a.name)}
+    </details>`).join('');
+  return `
+  <div class="head">
+    <h1>TwoPhase</h1>
+    <div class="meta">Checked by TLC with ${M('RM = {r1, r2, r3}')}</div>
+    <p class="lead">The two-phase commit protocol. A transaction manager (TM) coordinates a set of resource managers (RMs). The TM commits only if every RM has prepared. Any RM may abort before it prepares.</p>
+  </div>
+
+  <div class="result">
+    <div class="result-main">
+      <p><span class="status violated">Violated</span><br><code>TCConsistent</code> fails. TLC found a 9-step run where one RM commits while another aborts.</p>
+      <button class="btn" data-tab="trace">See how it happens →</button>
+    </div>
+    <div class="result-rest">
+      <span class="status holds"><span><code>TPTypeOK</code> holds</span></span>
+      <span class="status unchecked"><span><code>Termination</code> not checked</span></span>
+    </div>
+  </div>
+
+  <section>
+    <h2>State</h2>
+    <p>Four variables describe the whole system at any moment.</p>
+    <div class="rows vars">
+      ${VARS.map(v => `<div class="row"><span class="id">${v.name}</span><span>${v.say}</span><span class="starts"><span class="label">Starts</span>${v.starts}</span></div>`).join('')}
+    </div>
+  </section>
+
+  <section>
+    <h2>How a resource manager moves</h2>
+    <p>Each RM goes through these states. The labels are the actions that move it.</p>
+    <div class="diagram">${diagram()}</div>
+    <div class="caption"><span class="dash"></span>Added by the edit to <code>RMChooseToAbort</code></div>
+  </section>
+
+  <section>
+    <h2>Actions</h2>
+    <p>Every step of the system is exactly one of these. Open one to see its definition.</p>
+    <h3 class="group">Transaction manager</h3>
+    <div>${actionRows('tm')}</div>
+    <h3 class="group">Each resource manager</h3>
+    <div>${actionRows('rm')}</div>
+  </section>`;
+}
+
+function diagram() {
+  const node = (x, y, v) => `<g class="n v-${v}"><rect x="${x}" y="${y}" width="112" height="36" rx="8"/><text x="${x + 56}" y="${y + 22.5}" text-anchor="middle">${v}</text></g>`;
+  const label = (x, y, text, anchor = 'middle', cls = '') => `<text class="el ${cls}" x="${x}" y="${y}" text-anchor="${anchor}">${text}</text>`;
+  const marker = (id, cls = '') => `<marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="ah ${cls}" d="M0,1 L9,5 L0,9 z"/></marker>`;
+  return `<svg class="fsm" viewBox="0 0 640 224" width="640" role="img" aria-label="An RM goes from working to prepared, then to committed or aborted. A working RM can also abort.">
+    <defs>${marker('ah')}${marker('ahb', 'bad')}</defs>
+    <circle class="dot" cx="76" cy="16" r="4"/>
+    <path class="e" d="M76 20 V50" marker-end="url(#ah)"/>
+    ${label(86, 22, 'start', 'start', 'muted')}
+    <path class="e" d="M132 70 H262" marker-end="url(#ah)"/>
+    <path class="e" d="M376 70 H506" marker-end="url(#ah)"/>
+    <path class="e" d="M352 88 L540 174" marker-end="url(#ah)"/>
+    <path class="e bad" d="M340 88 Q400 170 506 186" marker-end="url(#ahb)"/>
+    <path class="e" d="M76 88 V186 Q76 204 94 204 H506" marker-end="url(#ah)"/>
+    ${node(20, 52, 'working')}${node(264, 52, 'prepared')}${node(508, 52, 'committed')}${node(508, 176, 'aborted')}
+    ${label(197, 61, 'RMPrepare')}
+    ${label(441, 61, 'RMRcvCommitMsg')}
+    ${label(462, 124, 'RMRcvAbortMsg', 'start')}
+    ${label(394, 160, 'RMChooseToAbort', 'end', 'bad')}
+    ${label(108, 196, 'RMChooseToAbort', 'start')}
+  </svg>`;
+}
+
+function viewProperties() {
+  return `
+  <div class="head">
+    <h1>Properties</h1>
+    <p class="intro">What the spec says must always be true, or must eventually happen. TLC checks each one against every reachable state.</p>
+  </div>
+  <div class="props">
+    ${PROPS.map(p => `
+      <article class="prop ${p.status}">
+        <div class="prop-head"><h2>${p.name}<span class="kind">${p.kind}</span></h2><span class="status ${p.status}">${STATUS[p.status]}</span></div>
+        <p>${p.say}</p>
+        <div class="formula">${p.conj ? `<div class="conj">${p.conj.map(f => `<span>${M('/\\ ' + f)}</span>`).join('')}</div>` : M(p.f)}</div>
+        <div class="foot"><span>${p.result}</span>${p.status === 'violated' ? '<button class="link" data-tab="trace">See the trace →</button>' : ''}</div>
+      </article>`).join('')}
+  </div>`;
+}
+
+function viewTrace() {
+  const last = STATES.length - 1;
+  const pill = (v, chg, viol) => `<span class="val v-${v}${chg ? ' chg' : ''}${viol ? ' viol' : ''}">${v}</span>`;
+  const rows = STEPS.map((st, k) => {
+    const s = STATES[k], prev = STATES[k - 1];
+    const pills = RMS.map(r => pill(s.rm[r], prev && prev.rm[r] !== s.rm[r], k === last && (r === 'r1' || r === 'r3'))).join('')
+      + pill(s.tm, prev && prev.tm !== s.tm, false);
+    const cls = st.culprit ? 'culprit' : st.note ? 'broken' : '';
+    return `<li class="step ${cls}">
+      <span class="n">${k + 1}</span>
+      <div>${st.say}<span class="act">${st.act}${st.arg ? `(${st.arg})` : ''}</span></div>
+      <div class="pills">${pills}</div>
+      ${st.note ? `<p class="note">${st.note}</p>` : ''}
+    </li>`;
+  }).join('');
+  return `
+  <div class="head">
+    <h1>How <code style="font-size:.82em">TCConsistent</code> breaks</h1>
+    <p class="intro">TLC found this run. In 9 steps it reaches a state where r1 is committed and r3 is aborted.</p>
+  </div>
+  <div class="legend">
+    ${['working', 'prepared', 'committed', 'aborted'].map(v => `<span><i class="sw v-${v}"></i>${v}</span>`).join('')}
+    <span><i class="sw chg"></i>changed in this step</span>
+  </div>
+  <ol class="steps">
+    <li class="steps-head" aria-hidden="true"><span></span><span></span><div class="cols"><span>r1</span><span>r2</span><span>r3</span><span>TM</span></div></li>
+    ${rows}
+  </ol>`;
+}
+
+function viewSource() {
+  return `
+  <div class="head">
+    <h1>Source</h1>
+    <p class="intro">The spec as written. The highlighted line has changed since the last commit.</p>
+  </div>
+  <div class="toggle" role="group" aria-label="Operators">
+    <button data-symbols="1" aria-pressed="${state.symbols}">Symbols</button><button data-symbols="0" aria-pressed="${!state.symbols}">ASCII</button>
+  </div>
+  ${code()}`;
+}
+
+/* ---------- shell ---------- */
+
+const TABS = [
+  ['overview', 'Overview', viewOverview],
+  ['properties', 'Properties', viewProperties],
+  ['trace', 'Trace', viewTrace],
+  ['source', 'Source', viewSource],
+];
+const state = { tab: 'overview', symbols: true };
+
+function render() {
+  document.getElementById('tabs').innerHTML = TABS.map(([id, label]) =>
+    `<button role="tab" data-tab="${id}" aria-selected="${state.tab === id}">${label}</button>`).join('');
+  document.getElementById('main').innerHTML = TABS.find(t => t[0] === state.tab)[2]();
+}
+
+document.addEventListener('click', e => {
+  const tab = e.target.closest('[data-tab]');
+  if (tab) {
+    state.tab = tab.dataset.tab;
+    try { history.replaceState(null, '', '#' + state.tab); } catch (err) { /* sandboxed */ }
+    render();
+    window.scrollTo(0, 0);
+    return;
+  }
+  const sym = e.target.closest('[data-symbols]');
+  if (sym) { state.symbols = sym.dataset.symbols === '1'; render(); }
+});
+
+const initial = location.hash.slice(1);
+if (TABS.some(t => t[0] === initial)) state.tab = initial;
+render();
+</script>

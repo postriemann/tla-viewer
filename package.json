@@ -1,0 +1,35 @@
+{
+  "name": "tla-viewer",
+  "version": "0.1.0",
+  "description": "See what your TLA+ specs model: variables, actions, invariants and TLC counterexamples, in the browser.",
+  "type": "module",
+  "bin": {
+    "tla-viewer": "bin/tla-viewer.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "public"
+  ],
+  "scripts": {
+    "start": "node bin/tla-viewer.js",
+    "dev": "node --watch bin/tla-viewer.js examples/specs --dev --no-open",
+    "example": "node bin/tla-viewer.js examples/specs",
+    "test": "node --test test/*.test.js",
+    "test:watch": "node --test --watch test/*.test.js",
+    "test:e2e": "playwright test"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "keywords": [
+    "tla+",
+    "tlaplus",
+    "tlc",
+    "formal-methods",
+    "model-checking"
+  ],
+  "devDependencies": {
+    "@playwright/test": "1.64.1"
+  }
+}

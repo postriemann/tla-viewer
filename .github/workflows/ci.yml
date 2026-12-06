@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Tests (Nix dev shell)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: DeterminateSystems/determinate-nix-action@v3
+      # The shell provides Node and Playwright's Chromium, and installs npm dependencies on entry.
+      - name: Enter the dev shell
+        run: nix develop -c node --version
+      - name: Analyzer, server and CLI tests
+        run: nix develop -c npm test
+      - name: Browser tests
+        run: nix develop -c npm run test:e2e
+      - name: Keep Playwright traces from failed tests
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-test-results
+          path: test-results/
+          retention-days: 7
+
+  node:
+    name: Node ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24, 26]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the lockfile only uses the public npm registry
+        run: |
+          if grep '"resolved"' package-lock.json | grep -v '"https://registry.npmjs.org/'; then
+            echo "::error file=package-lock.json::These packages resolve to a registry other than registry.npmjs.org, which CI and other people can't reach. Point them at https://registry.npmjs.org/ (the integrity hashes stay the same)."
+            exit 1
+          fi
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      - name: Analyzer, server and CLI tests
+        run: npm test
+      - name: Run the packed CLI the way npx users will
+        run: |
+          npm pack
+          npx --yes ./tla-viewer-*.tgz --help
