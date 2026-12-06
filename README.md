@@ -1,4 +1,4 @@
-# TLA Viewer
+<img src=".github/banner.png" alt="TLA Viewer: explore TLA+ specifications" width="100%">
 
 [![CI](https://github.com/postriemann/tla-viewer/actions/workflows/ci.yml/badge.svg)](https://github.com/postriemann/tla-viewer/actions/workflows/ci.yml)
 

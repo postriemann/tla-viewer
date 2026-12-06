@@ -2,6 +2,14 @@
   "name": "tla-viewer",
   "version": "0.1.0",
   "description": "See what your TLA+ specs model: variables, actions, invariants and TLC counterexamples, in the browser.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/postriemann/tla-viewer.git"
+  },
+  "homepage": "https://github.com/postriemann/tla-viewer#readme",
+  "bugs": {
+    "url": "https://github.com/postriemann/tla-viewer/issues"
+  },
   "type": "module",
   "bin": {
     "tla-viewer": "bin/tla-viewer.js"
